@@ -1,0 +1,26 @@
+{
+  "name": "pawday",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/api.test.js tests/experience.test.js",
+    "test:browser": "node --test tests/browser.test.js",
+    "dev:api": "vite --open /?mode=api",
+    "offline": "node offline.mjs"
+  },
+  "dependencies": {
+    "@vitejs/plugin-vue": "^6.1.2",
+    "axios": "^1.22.0",
+    "echarts": "^6.1.0",
+    "element-plus": "^2.14.10",
+    "lucide-vue-next": "^1.0.0",
+    "vite": "^7.3.8",
+    "vue": "^3.5.48"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}
