@@ -6,7 +6,7 @@
 
 ## 启动后端
 1. 安装 JDK 17、MySQL 8
-2. 新建数据库 `pet_care`，执行 `sql/schema.sql`
+2. 新建数据库 `pet_care`，执行 `schema.sql`
 3. 修改 `src/main/resources/application.yml` 中的数据库密码
 4. 运行 `PetCareBackendApplication`，端口 8080
 
