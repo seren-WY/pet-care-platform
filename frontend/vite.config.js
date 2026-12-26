@@ -7,6 +7,16 @@ export default ({ mode }) => {
   return {
     base: "./",
     plugins: [vue()],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes("/node_modules/zrender/")) return "chart-renderer";
+            if (id.includes("/node_modules/@vue/")) return "vue";
+          },
+        },
+      },
+    },
     server: { proxy },
     preview: { proxy },
   };

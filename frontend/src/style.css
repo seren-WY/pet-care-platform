@@ -767,7 +767,6 @@ em:is(
   }
 }
 
-/* Homepage photography */
 .hero {
   --inset: 6.1%;
   --duration: 10s;
@@ -974,7 +973,6 @@ em:is(
     transform: scale(1);
   }
 }
-/* Service cards */
 .services {
   gap: 19px;
 }
@@ -1119,7 +1117,6 @@ main > div:not(.layout) > section > .services .service {
   min-height: 265px;
 }
 
-/* Reports */
 .metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1772,7 +1769,6 @@ main > div:not(.layout) > section > .services .service {
   }
 }
 
-/* Signature polish layer */
 :root {
   --paw-gold: #d9bd86;
   --paw-forest: #294636;

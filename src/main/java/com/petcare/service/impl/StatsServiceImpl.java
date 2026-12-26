@@ -1,69 +1,55 @@
 package com.petcare.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.petcare.entity.*;
-import com.petcare.enums.OrderStatus;
-import com.petcare.mapper.*;
+import com.petcare.config.CurrentUser;
 import com.petcare.service.StatsService;
 import com.petcare.vo.DashboardVO;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-
 import java.util.*;
-import java.util.stream.Collectors;
 
 @Service
+@RequiredArgsConstructor
 public class StatsServiceImpl implements StatsService {
-
-    private final ServiceOrderMapper orderMapper;
-    private final ExceptionReportMapper exceptionMapper;
-    private final ServiceCheckRecordMapper checkMapper;
-
-    public StatsServiceImpl(ServiceOrderMapper orderMapper,
-                            ExceptionReportMapper exceptionMapper,
-                            ServiceCheckRecordMapper checkMapper) {
-        this.orderMapper = orderMapper;
-        this.exceptionMapper = exceptionMapper;
-        this.checkMapper = checkMapper;
+    private final JdbcTemplate db;
+    private Map<String,Long> counts(String sql) {
+        Map<String,Long> data = new LinkedHashMap<>();
+        db.query(sql, rs -> { data.put(rs.getString(1),rs.getLong(2)); });
+        return data;
     }
 
-    @Override
     public DashboardVO overview() {
-        DashboardVO vo = new DashboardVO();
-
-        List<ServiceOrder> orders = orderMapper.selectList(null);
-        vo.setTotalOrders((long) orders.size());
-
-        Map<String, Long> statusCount = orders.stream()
-                .collect(Collectors.groupingBy(ServiceOrder::getStatus, Collectors.counting()));
-        vo.setOrderStatusCount(statusCount);
-
-        long completed = orders.stream()
-                .filter(o -> OrderStatus.COMPLETED.name().equals(o.getStatus())
-                        || OrderStatus.EVALUATED.name().equals(o.getStatus()))
-                .count();
-        vo.setCompletedOrders(completed);
-
-        List<ExceptionReport> exceptions = exceptionMapper.selectList(null);
-        Map<String, Long> exCount = exceptions.stream()
-                .collect(Collectors.groupingBy(ExceptionReport::getLevel, Collectors.counting()));
-        vo.setExceptionLevelCount(exCount);
-        vo.setL2Exceptions(exCount.getOrDefault("L2", 0L));
-        vo.setL3Exceptions(exCount.getOrDefault("L3", 0L));
-
-        List<ServiceCheckRecord> checks = checkMapper.selectList(null);
-        long low = checks.stream().filter(c -> c.getLowScoreFlag() != null && c.getLowScoreFlag() == 1).count();
-        vo.setLowScoreOrders(low);
-
-        // 0-100 分数分布，按 10 分一段
-        int[] buckets = new int[10];
-        for (ServiceCheckRecord c : checks) {
-            int score = c.getScore() == null ? 0 : c.getScore();
-            int idx = Math.min(score / 10, 9);
-            buckets[idx]++;
-        }
-        List<Integer> dist = Arrays.stream(buckets).boxed().collect(Collectors.toList());
-        vo.setScoreDistribution(dist);
-
+        CurrentUser.role("ADMIN");
+        var vo = new DashboardVO();
+        var states = counts("SELECT status,COUNT(*) FROM service_order GROUP BY status");
+        var levels = counts("SELECT level,COUNT(*) FROM exception_report WHERE level IN ('L1','L2','L3') GROUP BY level");
+        vo.setOrderStatusCount(states);
+        vo.setTotalOrders(states.values().stream().mapToLong(Long::longValue).sum());
+        vo.setCompletedOrders(states.getOrDefault("COMPLETED",0L)+states.getOrDefault("EVALUATED",0L));
+        vo.setExceptionLevelCount(levels);
+        vo.setL2Exceptions(levels.getOrDefault("L2",0L));
+        vo.setL3Exceptions(levels.getOrDefault("L3",0L));
+        var buckets = new ArrayList<>(Collections.nCopies(10,0));
+        db.query("SELECT LEAST(score DIV 10,9),COUNT(*) FROM service_check_record WHERE score IS NOT NULL GROUP BY 1",
+                rs -> { buckets.set(rs.getInt(1),rs.getInt(2)); });
+        vo.setScoreDistribution(buckets);
+        vo.setLowScoreOrders(db.queryForObject("SELECT COUNT(*) FROM service_check_record WHERE low_score_flag=1",Long.class));
+        vo.setAvgScore(db.queryForObject("SELECT ROUND(AVG(score),1) FROM service_check_record",Double.class));
+        vo.setAvgAttitude(db.queryForObject("SELECT ROUND(AVG(attitude_score),2) FROM evaluation",Double.class));
+        vo.setAvgCompletion(db.queryForObject("SELECT ROUND(AVG(completion_score),2) FROM evaluation",Double.class));
+        vo.setDailyOrders(counts("SELECT DATE(create_time),COUNT(*) FROM service_order GROUP BY 1 ORDER BY 1"));
+        vo.setDailyLow(counts("""
+            SELECT DATE(o.create_time),COUNT(*) FROM service_order o JOIN service_report r ON r.order_id=o.id
+            JOIN service_check_record c ON c.report_id=r.id WHERE c.low_score_flag=1 GROUP BY 1 ORDER BY 1
+            """));
+        vo.setAvgL3ResponseTime(db.queryForObject("""
+            SELECT ROUND(AVG(TIMESTAMPDIFF(SECOND,e.create_time,a.started_at))/60,2)
+            FROM exception_report e JOIN exception_intervention a ON a.exception_id=e.id WHERE e.level='L3'
+            """,Double.class));
+        vo.setAvgConfirmTime(db.queryForObject("""
+            SELECT ROUND(AVG(TIMESTAMPDIFF(SECOND,r.create_time,c.confirmed_at))/60,2)
+            FROM service_report r JOIN report_confirmation c ON c.order_id=r.order_id
+            """,Double.class));
         return vo;
     }
 }

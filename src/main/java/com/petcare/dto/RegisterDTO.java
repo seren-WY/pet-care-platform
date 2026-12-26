@@ -7,5 +7,5 @@ public class RegisterDTO {
     private String username;
     private String password;
     private String phone;
-    private String role; // PET_OWNER / SITTER
+    private String role;
 }

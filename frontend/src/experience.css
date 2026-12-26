@@ -1,4 +1,3 @@
-/* Navigation and booking */
 .live .app-bar .switch {
   min-width: 0;
   max-width: min(200px, 28vw);
@@ -341,7 +340,6 @@ main > .draft-note {
   font-size: 22px;
   color: var(--green);
 }
-/* Pet files */
 .pet-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(350px, 100%), 1fr));
@@ -437,7 +435,6 @@ main > .draft-note {
 .pet-about p svg {
   color: var(--gold);
 }
-/* Order detail */
 .journey ol {
   display: flex;
   padding: 0;
@@ -740,7 +737,6 @@ main > .draft-note {
   background: #edf1e9;
 }
 
-/* Wide screens */
 @media (min-width: 850px) {
   main.authPage {
     min-height: calc(100svh - 85px);

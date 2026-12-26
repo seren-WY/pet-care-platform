@@ -24,8 +24,9 @@ public class CancelApplyController {
     @PostMapping("/{id}/audit")
     public Result<Void> audit(@PathVariable Long id,
                               @RequestParam Boolean pass,
-                              @RequestParam(required = false) String remark) {
-        cancelApplyService.audit(id, pass, remark);
+                              @RequestParam(required = false) String remark,
+                              @RequestParam(defaultValue="false") boolean reassign) {
+        cancelApplyService.audit(id, pass, remark, reassign);
         return Result.success();
     }
 }

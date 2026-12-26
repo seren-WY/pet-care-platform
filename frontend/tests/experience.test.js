@@ -1,5 +1,5 @@
 import {
-  credentialView,
+  checkInWindow,
   waitingInfo,
   verifiedUser,
   auditLabel,
@@ -13,12 +13,39 @@ import assert from "node:assert/strict";
 import {
   createDrafts,
   filters,
-  frontStatus,
   prioritized,
   checklist,
   readableTime,
 } from "../src/experience.js";
 
+test("签到时间窗包含前后 30 分钟的边界，缺少时间时不误报", () => {
+  const scheduled = Date.parse("2030-06-09T12:30:00");
+  const from = scheduled - 1800000,
+    until = scheduled + 1800000;
+  assert.deepEqual(checkInWindow(scheduled, from - 1), {
+    early: true,
+    boundary: from,
+  });
+  assert.equal(checkInWindow(scheduled, from), null);
+  assert.equal(checkInWindow(scheduled, until), null);
+  assert.deepEqual(checkInWindow(scheduled, until + 1), {
+    early: false,
+    boundary: until,
+  });
+  assert.equal(checkInWindow(null, from), null);
+});
+test("进入服务后清除签到前凭证截止时间", () => {
+  const detail = mergeOrder(
+    { id: 7, credentialUntil: "2030-12-21T09:50:00" },
+    {
+      id: 7,
+      status: "IN_SERVICE",
+      serverTime: "2030-12-21T09:00:00",
+      credentialStatus: "USED",
+    },
+  );
+  assert.equal(detail.credentialUntil, null);
+});
 function memory() {
   const data = new Map();
   return {
@@ -32,35 +59,33 @@ function memory() {
   };
 }
 
-test("草稿按模式、账号、服务隔离，清空仅影响当前账号", () => {
+test("草稿按账号、服务隔离，清空仅影响当前账号", () => {
   const tab = memory(),
     storage = () => tab;
-  const a = createDrafts("mock", 1, storage),
-    b = createDrafts("mock", 11, storage);
+  const a = createDrafts(1, storage),
+    b = createDrafts(11, storage);
   a.save(0, {
     petId: 1,
-    address: "一号",
+    skinWound: "一号",
     code: "不应保留",
     owner: 1,
-    amount: 88,
     service: { price: 88 },
   });
-  a.save(1, { petId: 2, address: "二号" });
-  b.save(0, { petId: 3, address: "三号" });
-  const reloaded = createDrafts("mock", 1, storage);
-  assert.deepEqual(reloaded.read(0), { petId: 1, address: "一号" });
-  assert.equal(createDrafts("api", 1, storage).read(0), null);
-  assert.equal(createDrafts("mock", 1, memory).read(1), null);
+  a.save(1, { petId: 2, skinWound: "二号" });
+  b.save(0, { petId: 3, skinWound: "三号" });
+  const reloaded = createDrafts(1, storage);
+  assert.deepEqual(reloaded.read(0), { petId: 1, skinWound: "一号" });
+  assert.equal(createDrafts(1, memory).read(1), null);
   reloaded.remove(0);
-  assert.equal(createDrafts("mock", 1, storage).read(0), null);
+  assert.equal(createDrafts(1, storage).read(0), null);
   assert.equal(reloaded.read(1).petId, 2);
   reloaded.clear();
   assert.equal(tab.length, 1);
-  assert.equal(createDrafts("mock", 11, storage).read(0).address, "三号");
+  assert.equal(createDrafts(11, storage).read(0).skinWound, "三号");
 });
 test("接口版恢复草稿不覆盖当前用户、服务、目录价格，不保留凭证", () => {
   const tab = memory(),
-    d = createDrafts("api", 1, () => tab);
+    d = createDrafts(1, () => tab);
   const form = { ownerId: 1, serviceTypeId: 7, amount: 58 };
   d.save(7, {
     ownerId: 5,
@@ -81,32 +106,31 @@ test("接口版恢复草稿不覆盖当前用户、服务、目录价格，不�
 });
 test("宠物被移除后不把该宠物的健康快照套用到另一只宠物", () => {
   const tab = memory(),
-    d = createDrafts("mock", 1, () => tab);
-  const health = ["正常", "无", "无", "无"];
+    d = createDrafts(1, () => tab);
   d.save(1, {
     petId: 3,
-    address: "二号",
-    health: ["异常", "擦伤", "无", "无"],
-    memo: "需喂药",
+    mentalState: "异常",
+    skinWound: "擦伤",
+    accessMethod: "KEY",
   });
-  const restored = d.restore(1, { petId: 1, health }, [{ id: 1 }]);
+  const restored = d.restore(
+    1,
+    { petId: 1, mentalState: "正常", skinWound: "无" },
+    [{ id: 1 }],
+  );
   assert.equal(restored.petId, undefined);
-  assert.equal(restored.memo, undefined);
-  assert.deepEqual(restored.health, health);
-  assert.equal(restored.address, "二号");
+  assert.equal(restored.mentalState, "正常");
+  assert.equal(restored.skinWound, "无");
+  assert.equal(restored.accessMethod, "KEY");
 });
 test("存储被禁用时仅保留页面内的副本", () => {
-  const d = createDrafts("mock", 1, () => {
-    throw new Error("unavailable");
+  const d = createDrafts(1, () => {
+    throw Error("unavailable");
   });
-  const form = {
-    petId: 2,
-    address: "二号",
-    health: ["正常", "无", "无", "无"],
-  };
+  const form = { petId: 2, mentalState: "正常" };
   assert.equal(d.save(0, form), false);
-  form.health[0] = "修改";
-  assert.equal(d.read(0).health[0], "正常");
+  form.mentalState = "修改";
+  assert.equal(d.read(0).mentalState, "正常");
   d.clear();
   assert.equal(d.read(0), null);
 });
@@ -117,13 +141,14 @@ test("紧急订单优先显示，同类保持原顺序，不修改原订单和�
         Object.freeze({ id, status, request: id === 3 || id === 4 }),
     ),
   );
+  const frontStatus = (o) => o.status;
   const result = prioritized(original, frontStatus);
   assert.deepEqual(
     result.map((o) => o.id),
     [3, 5, 2, 0, 1, 4],
   );
   assert.equal(frontStatus(result[0]), "紧急挂起");
-  assert.equal(frontStatus(result.at(-1)), "审核中");
+  assert.equal(frontStatus(result.at(-1)), "已接单");
   assert.equal(original[4].status, "已接单");
   assert.deepEqual(
     filters(result, frontStatus, "全部").map((o) => o.count),
@@ -226,56 +251,6 @@ test("选图数优先且服务记录只提交接口约定字段", () => {
   assert.equal(recordBody(1, 2, record, {}, []).photoCount, 5);
 });
 
-test("临时密码只在核验通过、位于有效时段且未暂停时可见", () => {
-  const t = Date.now(),
-    minute = 60000;
-  const info = (status, delta = 0, more = {}) =>
-    credentialView(
-      { time: t, entry: "临时密码", status, sitter: 2, logs: [], ...more },
-      t + delta * minute,
-    );
-  for (const status of [
-    "待接单",
-    "已接单",
-    "待交接核验",
-    "交接差异",
-    "已取消",
-    "紧急挂起",
-    "已完成",
-    "报告待确认",
-  ])
-    assert.equal(info(status).valid, false, status);
-  for (const status of ["凭证生效", "已核验", "服务中"]) {
-    assert.equal(info(status, -31).valid, false);
-    assert.equal(info(status, -30).valid, true);
-    assert.equal(info(status, 90).valid, false);
-    assert.equal(info(status, 91).valid, false);
-    assert.equal(info(status, 0, { request: "申请退单" }).valid, false);
-    assert.equal(info(status, 0, { entry: "实体钥匙" }), null);
-    assert.equal(info(status, 0, { logs: [{ uid: 2 }] }).label, "凭证已使用");
-  }
-});
-test("服务结束后保留 30 分钟，取消、挂起和无结束时间的历史订单不可查看", () => {
-  const t = Date.now(),
-    min = 60000;
-  for (const length of [15, 60, 80]) {
-    const end = t + length * min;
-    for (const status of ["报告待确认", "报告异议", "已完成", "已评价"]) {
-      const order = { time: t, end, entry: "临时密码", status };
-      assert.equal(credentialView(order, end + 30 * min - 1).valid, true);
-      assert.equal(credentialView(order, end + 30 * min).valid, false);
-      assert.equal(
-        credentialView({ ...order, status: "已取消" }, end).valid,
-        false,
-      );
-      assert.equal(
-        credentialView({ ...order, status: "紧急挂起" }, end).valid,
-        false,
-      );
-      assert.equal(credentialView({ ...order, end: null }, end).valid, false);
-    }
-  }
-});
 test("等待时长以最近一次进入接单大厅为准，明确截止时间优先，缺少口径时不推测超时", () => {
   const t = Date.now(),
     min = 60000;

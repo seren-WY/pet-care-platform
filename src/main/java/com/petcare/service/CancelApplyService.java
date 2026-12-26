@@ -5,5 +5,5 @@ import com.petcare.entity.CancelApply;
 
 public interface CancelApplyService {
     CancelApply apply(CancelApplyDTO dto);
-    void audit(Long applyId, Boolean pass, String remark);
+    void audit(Long applyId, Boolean pass, String remark, boolean reassign);
 }

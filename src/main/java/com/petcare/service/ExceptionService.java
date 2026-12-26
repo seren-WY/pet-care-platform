@@ -5,5 +5,6 @@ import com.petcare.entity.ExceptionReport;
 
 public interface ExceptionService {
     ExceptionReport report(ExceptionReportDTO dto);
-    void handle(Long exceptionId, String result);
+    void intervene(Long id);
+    void handle(Long exceptionId, String result, String action);
 }

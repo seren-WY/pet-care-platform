@@ -16,4 +16,7 @@ public class ExceptionReport {
     private String status;
     private String handleResult;
     private LocalDateTime createTime;
+    @TableField(exist = false) private LocalDateTime startedAt;
+    @TableField(exist = false) private LocalDateTime resolvedAt;
+    @TableField(exist = false) private Long handlerId;
 }

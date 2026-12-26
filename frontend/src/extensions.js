@@ -1,7 +1,5 @@
 import { http } from "./api.js";
 
-// Disabled by default. Only configure paths after agreeing the payloads with the server.
-// Keep requests on the configured API client, with the signed-in user's identity.
 export function optionalActions(env = {}) {
   const post = (path) => {
     if (!path || !/^\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/i.test(path)) return null;
@@ -16,7 +14,18 @@ export function optionalActions(env = {}) {
     credential: post(env.VITE_CREDENTIAL_VIEW_PATH),
   };
 }
-export const extra = optionalActions(import.meta.env);
+const env = import.meta.env || {};
+export const extra = optionalActions({
+  VITE_EDIT_PET_PATH: env.VITE_EDIT_PET_PATH || "/pet/edit",
+  VITE_REMOVE_PET_PATH: env.VITE_REMOVE_PET_PATH || "/pet/remove",
+  VITE_ASSIGN_PATH: env.VITE_ASSIGN_PATH || "/admin/assign",
+  VITE_CONFIRM_DIFFERENCE_PATH:
+    env.VITE_CONFIRM_DIFFERENCE_PATH || "/handover/confirm",
+  VITE_SERVICE_PHOTOS_PATH:
+    env.VITE_SERVICE_PHOTOS_PATH || "/service-record/photos",
+  VITE_CREDENTIAL_VIEW_PATH:
+    env.VITE_CREDENTIAL_VIEW_PATH || "/credential/view",
+});
 export function serviceFiles(orderId, sitterId, files) {
   const data = new FormData();
   data.append("orderId", String(orderId));

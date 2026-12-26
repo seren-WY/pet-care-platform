@@ -6,6 +6,7 @@ import {
   onMounted,
   onBeforeUnmount,
 } from "vue";
+import OrderNotices from "./OrderNotices.vue";
 import OrderWait from "./OrderWait.vue";
 import { extra } from "./extensions";
 import { confirmAction } from "./confirmAction";
@@ -39,7 +40,6 @@ import Benefits from "./Benefits.vue";
 import ServiceCard from "./ServiceCard.vue";
 import ServiceIcon from "./ServiceIcon.vue";
 import PetPicker from "./PetPicker.vue";
-import LiveOrder from "./LiveOrder.vue";
 import {
   api,
   roles,
@@ -57,6 +57,7 @@ import {
   resolvedItem,
 } from "./api";
 const petError = ref("");
+const LiveOrder = defineAsyncComponent(() => import("./LiveOrder.vue"));
 const Stats = defineAsyncComponent(() => import("./Stats.vue"));
 const me = ref(null),
   auth = ref({ role: "PET_OWNER" }),
@@ -92,7 +93,6 @@ const health = {
   medicationRecord: "用药记录",
 };
 const draft = useDrafts(
-  "api",
   computed(() => me.value?.id),
   form,
   () => modal.value === "填写预约",
@@ -106,26 +106,74 @@ const tagOptions = [
   "老年宠物",
   "喂药护理",
 ];
-const tagKey = (id) => "pawday:tags:" + id;
-function loadTags(id) {
+const users = ref([]);
+const inbox = ref(null);
+const urgentEvents = ref([]);
+const noticeTime = ref(Date.now());
+function showEvents(list) {
+  const rank = (e) =>
+    resolvedItem(e) ? 4 : ({ L3: 0, L2: 1, 异议: 2 }[e.level] ?? 3);
+  urgentEvents.value = list
+    .filter((e) => rank(e) < 3)
+    .sort((a, b) => rank(a) - rank(b));
+  if (page.value === "异常处理")
+    items.value = [...list].sort((a, b) => rank(a) - rank(b));
+}
+async function checkEvents() {
+  const active = me.value;
+  if (
+    document.hidden ||
+    active?.role !== "ADMIN" ||
+    busy.value ||
+    modal.value ||
+    detail.value
+  )
+    return;
+  const current = version;
   try {
-    const saved = JSON.parse(localStorage.getItem(tagKey(id)) || "null");
-    return Array.isArray(saved) ? saved : null;
-  } catch {
-    return null;
+    const events = await api.exceptions();
+    if (
+      current === version &&
+      active === me.value &&
+      Array.isArray(events) &&
+      !modal.value
+    )
+      showEvents(events);
+  } catch (e) {
+    if (current === version && active === me.value && e.status === 401)
+      logout(false);
   }
 }
+function reviewServices() {
+  const s = services.value[0];
+  form.value = { id: s.id, description: s.desc };
+  modal.value = "服务分类维护";
+}
+
+const pendingUsers = computed(() =>
+  users.value.filter(
+    (user) => user.auditStatus === 0 && user.realNameStatus === 1,
+  ),
+);
 function saveTags() {
-  if (!me.value) return;
-  try {
-    localStorage.setItem(
-      tagKey(me.value.id),
-      JSON.stringify(me.value.tags || []),
-    );
-  } catch {
-    return msg.error("未能保存标签，请检查浏览器存储设置");
-  }
-  msg.success("标签已保存在当前浏览器");
+  run(async () => {
+    await api.tags(me.value.tags);
+    msg.success("擅长标签已保存");
+  });
+}
+function reviewUser(u) {
+  form.value = {
+    userId: u.id,
+    auditStatus: u.auditStatus === 0 ? 1 : u.auditStatus,
+  };
+  modal.value = "用户资质审核";
+}
+function deadlineLabel(item) {
+  if (item.level !== "L2" || item.status !== "OPEN") return "";
+  const deadline = new Date(item.createTime).getTime() + 1800000;
+  return noticeTime.value >= deadline
+    ? "已超过 30 分钟"
+    : "请于 " + readableTime(new Date(deadline).toISOString()) + " 前介入";
 }
 const orderStatus = (o) =>
   states[normalizeState(o.state)] || normalizeState(o.state);
@@ -168,7 +216,7 @@ function petName(o) {
 }
 const serviceInfo = (o) => serviceFor(o, services.value);
 const serviceName = (o) => serviceInfo(o).name;
-// Background responses must never overwrite an open order or a newer navigation.
+// 忽略过期的轮询响应，避免覆盖正在操作的订单。
 let timer,
   checking = false,
   version = 0;
@@ -183,6 +231,8 @@ function mayCheck() {
   );
 }
 async function checkUpdates() {
+  noticeTime.value = Date.now();
+  if (me.value?.role === "ADMIN") return checkEvents();
   if (checking || !mayCheck()) return;
   const start = version;
   const user = me.value;
@@ -190,19 +240,7 @@ async function checkUpdates() {
   try {
     const fresh = rows(await api.mine(user.id)).map(order);
     if (start !== version || user !== me.value || !mayCheck()) return;
-    const changed = fresh.find(
-      (o) =>
-        ["REPORT_PENDING", "交接差异"].includes(o.state) &&
-        !orders.value.some((old) => old.id == o.id && old.state === o.state),
-    );
     orders.value = fresh;
-    if (changed)
-      msg.info(
-        petName(changed) +
-          (changed.state === "REPORT_PENDING"
-            ? "的服务报告已送达"
-            : "的交接情况有变化，请确认"),
-      );
   } catch (e) {
     if (
       start === version &&
@@ -224,6 +262,9 @@ onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", checkUpdates);
 });
 function logout(explicit = true) {
+  if (explicit && me.value) api.logout().catch(() => {});
+  users.value = [];
+  urgentEvents.value = [];
   petError.value = "";
   version++;
   if (explicit === true) draft.clear();
@@ -263,6 +304,15 @@ async function run(fn) {
 async function load() {
   const u = me.value,
     p = page.value;
+  if (u.role === "SITTER" && (p === "个人中心" || p === "接单大厅")) {
+    const profile = await api.profile();
+    if (profile?.id === u.id) {
+      u.auditStatus = profile.auditStatus;
+      u.realNameStatus = profile.realNameStatus;
+      u.avgScore = profile.avgScore;
+      if (Array.isArray(profile.tags)) u.tags = profile.tags;
+    }
+  }
   if (p === "统计看板") {
     stats.value = null;
     const overview = (await api.overview()) ?? {};
@@ -275,12 +325,16 @@ async function load() {
       }
     }
     stats.value = overview;
+    const events = await api.exceptions();
+    if (Array.isArray(events)) showEvents(events);
     return;
   }
   if (p === "异常处理" || p === "审核中心") {
+    if (p === "审核中心") users.value = rows(await api.users());
     items.value = rows(
       await (p === "异常处理" ? api.exceptions() : api.applications()),
     );
+    if (p === "异常处理") showEvents(items.value);
     return;
   }
   if (["首页", "宠物档案", "预约服务"].includes(p)) {
@@ -325,21 +379,31 @@ async function navigate(p) {
   await load();
 }
 const go = (p) => run(() => navigate(p));
+const authRoles = computed(() =>
+  reg.value ? ["PET_OWNER", "SITTER"] : ["PET_OWNER", "SITTER", "ADMIN"],
+);
+function switchAuth() {
+  reg.value = !reg.value;
+  if (!authRoles.value.includes(auth.value.role)) auth.value.role = "PET_OWNER";
+  auth.value.password = "";
+  error.value = "";
+}
 function sign() {
   run(async () => {
     const { username, password, phone, role } = auth.value;
-    if (!username?.trim() || !password)
-      return msg.warning("请填写用户名和密码");
+    if (!authRoles.value.includes(role)) return msg.warning("请选择身份");
+    if (!username?.trim()) return msg.warning("请填写用户名");
+    if (reg.value && !/^1\d{10}$/.test(phone))
+      return msg.warning("请填写正确的手机号");
+    if (!password) return msg.warning("请填写密码");
     if (reg.value) {
-      if (!/^1\d{10}$/.test(phone)) return msg.warning("请填写手机号");
       await api.register({ username, password, phone, role });
       reg.value = false;
       auth.value.password = "";
       return msg.success("注册成功，请登录");
     }
-    const signed = account(await api.login({ username, password }));
-    if (signed.role === "SITTER")
-      signed.tags = loadTags(signed.id) ?? signed.tags;
+    const response = await api.login({ username, password });
+    const signed = account(response, role);
     me.value = signed;
     auth.value.password = "";
     await navigate(menu.value[0]);
@@ -430,9 +494,31 @@ function resetDraft() {
   draft.discard(selected.value.id);
   book(selected.value);
 }
+const needsIntervention = computed(
+  () => modal.value === "处理异常" && selected.value?.status === "OPEN",
+);
+function beginHandling() {
+  run(async () => {
+    const event = selected.value;
+    const id = event.id ?? event.exceptionId;
+    await api.intervene(id);
+    const list = rows(await api.exceptions());
+    showEvents(list);
+    if (selected.value !== event) return;
+    const current = list.find((e) => (e.id ?? e.exceptionId) == id);
+    if (current?.status === "PROCESSING") selected.value = current;
+    else modal.value = "";
+  });
+}
 function processItem(i) {
   selected.value = i;
-  form.value = { pass: true, remark: "" };
+  form.value = {
+    pass: true,
+    reassign: false,
+    remark: "",
+    action:
+      i.level === "L3" ? "CLOSE" : i.level === "L2" ? "RESUME" : undefined,
+  };
   modal.value = page.value === "异常处理" ? "处理异常" : "审核申请";
 }
 function save() {
@@ -468,11 +554,21 @@ function save() {
         break;
       case "处理异常":
         if (!b.remark?.trim()) return msg.warning("请填写处理结果");
-        await api.handle(s.id ?? s.exceptionId, b.remark);
+        await api.handle(s.id ?? s.exceptionId, b.remark, b.action);
         break;
       case "审核申请":
         if (!b.remark?.trim()) return msg.warning("请填写审核意见");
-        await api.audit(s.id ?? s.applyId, b.pass, b.remark);
+        await api.audit(
+          s.id ?? s.applyId,
+          b.pass,
+          b.remark,
+          b.pass && s.applyRole === "SITTER" && b.reassign,
+        );
+        break;
+      case "服务分类维护":
+        if (!b.description?.trim()) return msg.warning("请填写服务说明");
+        await api.describeService(b);
+        services.value = [];
         break;
       case "用户资质审核":
         if (!/^[1-9]\d*$/.test(b.userId || ""))
@@ -491,6 +587,7 @@ function save() {
         修改宠物: "宠物档案已更新",
         处理异常: "异常处理结果已提交",
         审核申请: "审核意见已提交",
+        服务分类维护: "服务说明已更新",
         用户资质审核: "资质审核结果已提交",
       }[modal.value],
     );
@@ -501,7 +598,6 @@ function save() {
     }
   });
 }
-// Apply each fresh detail to the open drawer and its list together.
 function updateOrder(next) {
   const same = (o) => o.id == next.id;
   orders.value = orders.value
@@ -516,11 +612,14 @@ async function fetchDetail(previous) {
   if (!data || typeof data !== "object") throw Error("暂时无法获取订单详情");
   return mergeOrder(previous, data);
 }
-function open(o, focus = false) {
+function open(o, focus = false, noticeId) {
   run(async () => {
-    const next = await fetchDetail(o);
+    const next = await fetchDetail(
+      orders.value.find((item) => item.id == o.id) ?? o,
+    );
     focusReport.value = focus;
     updateOrder(next);
+    if (noticeId != null) inbox.value?.seen(noticeId);
   });
 }
 async function refreshDetail(id, previousState) {
@@ -560,7 +659,6 @@ function realName() {
             <span>{{ me.name }}</span> · {{ roles[me.role] }}</button
           ><button @click="logout()">退出</button></template
         >
-        <a v-else class="connect" href="?mode=mock">本地演示</a>
       </div>
     </header>
     <main
@@ -573,33 +671,100 @@ function realName() {
         staff: me?.role === 'SITTER',
       }"
     >
-      <el-alert v-if="error" type="error" :title="error" @close="error = ''" />
-      <section v-if="!me" class="panel narrow stack sign-in">
+      <el-alert
+        v-if="me && error"
+        type="error"
+        :title="error"
+        @close="error = ''"
+      />
+      <form
+        v-if="!me"
+        class="panel narrow stack sign-in"
+        @submit.prevent="sign"
+      >
         <h2>{{ reg ? "创建爪伴账号" : "欢迎回到爪伴" }}</h2>
-        <p>后端模式 · 使用平台账号{{ reg ? "注册" : "登录" }}</p>
-        <el-input v-model.trim="auth.username" placeholder="用户名" />
+        <div
+          class="role-picker"
+          role="radiogroup"
+          :aria-label="reg ? '注册身份' : '登录身份'"
+        >
+          <label v-for="key in authRoles" :key="key">
+            <input
+              v-model="auth.role"
+              type="radio"
+              name="role"
+              :value="key"
+              :disabled="busy"
+              @change="error = ''"
+            />
+            <span>{{ roles[key] }}</span>
+          </label>
+        </div>
         <el-input
+          maxlength="50"
+          v-model.trim="auth.username"
+          name="username"
+          autocomplete="username"
+          placeholder="用户名"
+          aria-label="用户名"
+        />
+        <el-input
+          v-if="reg"
+          v-model.trim="auth.phone"
+          name="phone"
+          type="tel"
+          inputmode="numeric"
+          autocomplete="tel"
+          maxlength="11"
+          placeholder="手机号"
+          aria-label="手机号"
+        />
+        <el-input
+          maxlength="100"
           v-model="auth.password"
+          name="password"
+          :autocomplete="reg ? 'new-password' : 'current-password'"
           placeholder="密码"
+          aria-label="密码"
           type="password"
           show-password
-          @keyup.enter="sign"
         />
-        <template v-if="reg"
-          ><el-input v-model="auth.phone" placeholder="手机号" /><el-radio-group
-            v-model="auth.role"
-            ><el-radio value="PET_OWNER">宠主</el-radio
-            ><el-radio value="SITTER">宠托师</el-radio></el-radio-group
-          ></template
-        >
-        <button class="primary" @click="sign">
+        <el-alert
+          v-if="error"
+          type="error"
+          :title="error"
+          @close="error = ''"
+        />
+        <button class="primary" type="submit" :disabled="busy">
           {{ reg ? "注册" : "登录" }}
         </button>
-        <button @click="reg = !reg">
+        <button type="button" :disabled="busy" @click="switchAuth">
           {{ reg ? "返回登录" : "注册新账号" }}
         </button>
-      </section>
+      </form>
       <template v-else>
+        <OrderNotices
+          v-if="me.role === 'PET_OWNER'"
+          :key="me.id"
+          ref="inbox"
+          @open="open"
+          @expired="logout(false)"
+        />
+        <button
+          class="event-alert"
+          v-if="
+            me.role === 'ADMIN' && urgentEvents.length && page !== '异常处理'
+          "
+          @click="go('异常处理')"
+        >
+          <b
+            >{{ urgentEvents[0].level }} · 订单 #{{
+              urgentEvents[0].orderId
+            }}</b
+          >
+          <span>{{ urgentEvents.length }} 条待处理 · 前往处理</span
+          ><ChevronRight :size="16" />
+        </button>
         <PriorityNotice
           v-if="home"
           :orders="urgent"
@@ -625,7 +790,12 @@ function realName() {
         />
         <div class="title page-heading" v-else>
           <h2>{{ page }}</h2>
-          <button @click="go(page)"><RefreshCw :size="16" />刷新</button>
+          <button
+            v-if="page === '订单监管' && services.length"
+            @click="reviewServices"
+          >
+            服务分类维护</button
+          ><button @click="go(page)"><RefreshCw :size="16" />刷新</button>
         </div>
         <div :class="{ layout: home }">
           <section v-if="home || page === '预约服务'">
@@ -728,7 +898,12 @@ function realName() {
               <ServiceIcon :walk="serviceInfo(o).walk" />
               <div>
                 <b>{{ serviceName(o) }} · {{ petName(o) }}</b>
-                <p># {{ o.id }}</p>
+                <p>
+                  # {{ o.id
+                  }}<span v-if="o.trustScore != null">
+                    · 可信度 {{ o.trustScore }}</span
+                  ><span v-if="o.cancelPending"> · 取消审核中</span>
+                </p>
                 <OrderWait v-if="o.state === 'PENDING_ACCEPT'" :order="o" />
               </div>
               <span class="grow"
@@ -772,7 +947,15 @@ function realName() {
           </button>
           <template v-if="me.role === 'SITTER'"
             ><h3>擅长标签</h3>
-            <p>标签只保存在当前浏览器，不会同步到其他设备。</p>
+            <p v-if="!verifiedUser(me)">实名后可维护擅长标签。</p>
+            <p v-else-if="me.auditStatus !== 1">
+              {{
+                me.auditStatus === 2
+                  ? "资质审核未通过，请联系平台。"
+                  : "资质待审核，通过后即可接单。"
+              }}
+            </p>
+            <p>历史平均可信度 · {{ me.avgScore ?? "暂无评分" }}</p>
             <el-checkbox-group v-model="me.tags" :disabled="!verifiedUser(me)">
               <el-checkbox v-for="t in tagOptions" :key="t" :value="t">{{
                 t
@@ -783,32 +966,71 @@ function realName() {
             </button></template
           >
         </section>
-        <section v-if="['审核中心', '异常处理'].includes(page)" class="panel">
-          <div class="row" v-if="page === '审核中心'">
-            <h3>取消与退单申请</h3>
+        <section
+          v-if="['审核中心', '异常处理'].includes(page)"
+          class="panel queue-panel"
+        >
+          <template v-if="page === '审核中心'">
+            <div class="row">
+              <h3>用户资质 · {{ pendingUsers.length }} 人待审核</h3>
+              <button
+                @click="
+                  reviewUser(pendingUsers[0] || { id: '', auditStatus: 0 })
+                "
+                :disabled="!users.length"
+              >
+                用户资质审核
+              </button>
+            </div>
             <button
-              @click="
-                form = { auditStatus: 0, userId: '' };
-                modal = '用户资质审核';
-              "
+              class="item"
+              v-for="u in pendingUsers"
+              :key="u.id"
+              @click="reviewUser(u)"
             >
-              用户资质审核
+              <b>{{ u.username }}</b><span>{{ roles[u.role] }} · 已实名</span
+              ><em>待审核</em><ChevronRight />
             </button>
-          </div>
+            <h3 class="queue-heading">取消与退单申请</h3>
+          </template>
           <button
             v-for="r in items"
-            class="item"
+            :key="r.id ?? r.exceptionId ?? r.applyId"
+            class="item case-entry"
             :disabled="resolvedItem(r)"
             :class="{ priority: r.level === 'L3' && !resolvedItem(r) }"
             @click="processItem(r)"
           >
-            <b>订单 #{{ r.orderId }}</b
-            ><em>{{ r.level || roles[r.applyRole] || r.applyRole }}</em
-            >{{ r.description || r.reason }}
-            {{ workLabels[r.status] ?? r.status ?? r.auditStatus }}
-            {{ r.handleResult || r.auditRemark || r.result || r.remark
-            }}<ChevronRight v-if="!resolvedItem(r)" /></button
-          ><EmptyView
+            <span class="case-title">
+              <b>订单 #{{ r.orderId }}</b>
+              <em>{{ r.level || roles[r.applyRole] || r.applyRole }}</em>
+              <span class="case-state">{{
+                workLabels[r.status] ?? r.status ?? r.auditStatus
+              }}</span>
+              <ChevronRight v-if="!resolvedItem(r)" :size="16" />
+            </span>
+            <span class="case-description">{{
+              r.description || r.reason
+            }}</span>
+            <small v-if="deadlineLabel(r)">{{ deadlineLabel(r) }}</small>
+            <span v-if="r.startedAt || r.resolvedAt" class="case-dates">
+              <span v-if="r.startedAt"
+                >介入于 {{ readableTime(r.startedAt) }}</span
+              >
+              <span v-if="r.resolvedAt"
+                >办结于 {{ readableTime(r.resolvedAt) }}</span
+              >
+            </span>
+            <span
+              v-if="r.handleResult || r.auditRemark || r.result || r.remark"
+              class="case-result"
+            >
+              {{
+                r.handleResult || r.auditRemark || r.result || r.remark
+              }}</span
+            >
+          </button>
+          <EmptyView
             v-if="!items.length && !busy && !error"
             :title="page === '异常处理' ? '暂无异常记录' : '暂无取消或退单申请'"
           />
@@ -827,6 +1049,7 @@ function realName() {
       <div class="stack">
         <template v-if="modal === '添加宠物' || modal === '修改宠物'"
           ><el-input
+            maxlength="50"
             v-model="form.name"
             placeholder="宠物名字" /><el-radio-group v-model="form.type"
             ><el-radio value="CAT">猫咪</el-radio
@@ -846,11 +1069,17 @@ function realName() {
               >具有攻击性</el-checkbox
             >
           </div>
-          喂药要求<el-input v-model="form.medicationNote" />过敏备注<el-input
+          喂药要求<el-input
+            maxlength="255"
+            v-model="form.medicationNote" />过敏备注<el-input
+            maxlength="255"
             v-model="form.allergyNote"
         /></template>
         <template v-if="modal === '宠物档案'"
-          ><h3>{{ pet.name }} · {{ pet.type }} · {{ pet.age }} 岁</h3>
+          ><h3>
+            {{ pet.name }} · {{ pet.type === "DOG" ? "狗狗" : "猫咪" }} ·
+            {{ pet.age }} 岁
+          </h3>
           {{ pet.isTimid ? "胆小" : "" }}
           {{ pet.isAggressive ? "有攻击性" : "" }}
           <p>
@@ -885,6 +1114,9 @@ function realName() {
           <el-date-picker
             v-model="form.appointmentTime"
             value-format="YYYY-MM-DDTHH:mm:ss"
+            :disabled-date="
+              (d) => d.getTime() < new Date().setHours(0, 0, 0, 0)
+            "
             type="datetime"
             placeholder="预约时间"
             style="width: 100%" />
@@ -897,15 +1129,58 @@ function realName() {
             <p class="hint">
               宠托师上门时会逐项核对，并记录与预约时不同的情况。
             </p>
-            <label v-for="(label, k) in health"
-              >{{ label }}<el-input v-model="form[k]"
+            <label v-for="(label, k) in health" :key="k"
+              >{{ label
+              }}<el-input
+                :maxlength="k === 'mentalState' ? 50 : 255"
+                v-model="form[k]"
             /></label></div
         ></template>
+        <template v-if="modal === '服务分类维护'">
+          <el-select
+            v-model="form.id"
+            @change="
+              (id) =>
+                (form.description = services.find((s) => s.id === id)?.desc)
+            "
+          >
+            <el-option
+              v-for="s in services"
+              :key="s.id"
+              :value="s.id"
+              :label="s.name"
+            />
+          </el-select>
+          <label
+            >服务说明<el-input
+              type="textarea"
+              :rows="3"
+              maxlength="255"
+              show-word-limit
+              v-model="form.description"
+          /></label>
+        </template>
         <template v-if="modal === '用户资质审核'"
-          >用户编号<el-input
-            v-model.trim="form.userId"
-            placeholder="输入待审核用户 ID"
-          />审核结果<el-radio-group v-model="form.auditStatus"
+          >选择用户<el-select
+            v-model="form.userId"
+            filterable
+            placeholder="搜索用户名或编号"
+          >
+            <el-option
+              v-for="u in users"
+              :key="u.id"
+              :value="u.id"
+              :label="
+                u.username +
+                ' #' +
+                u.id +
+                ' · ' +
+                roles[u.role] +
+                ' · ' +
+                (verifiedUser(u) ? auditLabel(u.auditStatus) : '未实名')
+              "
+            /> </el-select
+          >审核结果<el-radio-group v-model="form.auditStatus"
             ><el-radio
               v-for="item in auditOptions"
               :key="item.value"
@@ -914,22 +1189,61 @@ function realName() {
             ></el-radio-group
           ></template
         >
+        <template v-if="modal === '处理异常'">
+          <p>
+            订单 #{{ selected.orderId }} · {{ selected.level }} ·
+            {{ selected.description }}
+          </p>
+          <p v-if="selected.startedAt">
+            已介入 · {{ readableTime(selected.startedAt) }}
+          </p>
+          <button
+            v-if="needsIntervention"
+            class="primary"
+            :disabled="busy"
+            @click="beginHandling"
+          >
+            开始介入
+          </button>
+          <el-radio-group
+            v-else-if="selected.level === 'L3' || selected.level === 'L2'"
+            v-model="form.action"
+          >
+            <el-radio v-if="selected.level === 'L2'" value="RESUME"
+              >恢复服务</el-radio
+            >
+            <el-radio v-else value="REASSIGN">关闭并重新派单</el-radio>
+            <el-radio value="CLOSE">关闭订单</el-radio>
+          </el-radio-group>
+          <p v-if="selected.level === '异议'">
+            保存处理意见后，报告将交回宠主确认。
+          </p>
+        </template>
         <template v-if="modal === '审核申请'"
           ><p>{{ selected.reason }}</p>
           <el-radio-group v-model="form.pass"
             ><el-radio :value="true">通过</el-radio
             ><el-radio :value="false">驳回</el-radio></el-radio-group
-          ></template
-        >
+          >
+          <el-checkbox
+            v-if="selected.applyRole === 'SITTER' && form.pass"
+            v-model="form.reassign"
+            >通过后重新派单</el-checkbox
+          >
+          <p v-if="form.pass && form.reassign">
+            原订单关闭，系统会保留原记录并生成新的待接订单。
+          </p>
+        </template>
         <el-input
-          v-if="['审核申请', '处理异常'].includes(modal)"
+          v-if="!needsIntervention && ['审核申请', '处理异常'].includes(modal)"
           type="textarea"
           placeholder="填写处理意见"
+          maxlength="500"
           v-model="form.remark"
         />
         <button
           class="primary"
-          v-if="modal !== '宠物档案'"
+          v-if="!needsIntervention && modal !== '宠物档案'"
           :disabled="busy"
           @click="save"
         >
@@ -960,11 +1274,240 @@ function realName() {
   </div>
 </template>
 <style>
-.connect {
-  font-size: 13px;
+.live .event-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: #ffefd9;
+  color: #814726;
+  width: 100%;
+  border-radius: 16px;
+  text-align: left;
+  white-space: normal;
+}
+.event-alert span {
+  flex: 1;
+  text-align: right;
+}
+.live .item {
+  overflow-wrap: anywhere;
+}
+
+.live .case-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: normal;
+}
+.live .case-entry:disabled {
+  opacity: 1;
+  color: #586963;
+  cursor: default;
+}
+.live .case-entry:disabled::before {
+  display: none;
+}
+.case-title,
+.case-dates {
+  display: flex;
+  align-items: center;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+}
+.case-title b {
+  font-size: 15px;
+}
+.case-title svg {
+  color: #789083;
+}
+.case-state {
+  margin-left: auto;
   color: var(--green);
-  white-space: nowrap;
-  text-decoration: none;
+  font-weight: 600;
+  font-size: 13px;
+}
+.case-dates {
+  color: #596963;
+  font-size: 12px;
+}
+.case-entry:enabled .case-description {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.case-description,
+.case-result {
+  white-space: pre-wrap;
+}
+.case-result {
+  border-left: 2px solid #bccdb8;
+  padding-left: 10px;
+}
+.detail .window-warning {
+  background: #fff3e0;
+  border-radius: 12px;
+  color: #83441c;
+  padding: 12px 14px;
+  font-size: 14px;
+  line-height: 1.65;
+  margin: 0;
+}
+@media (max-width: 620px) {
+  .live .case-title {
+    gap: 5px 8px;
+  }
+  .live .case-title em {
+    margin: 0;
+    flex: none;
+  }
+  .live .case-title b {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .live .case-entry {
+    padding-block: 16px;
+  }
+  .live .queue-panel {
+    min-width: 0;
+  }
+  .live .queue-panel > .row {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  .live .queue-panel > .row button,
+  .detail > button.primary,
+  .el-dialog .stack > button.primary {
+    min-height: 44px;
+  }
+  .live .queue-panel .item > *,
+  .detail .row > *,
+  .el-dialog .stack > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .live .queue-panel .item > b,
+  .detail .row h3,
+  .el-dialog .stack p,
+  .el-message-box__message {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .detail .row {
+    flex-wrap: wrap;
+  }
+  .detail .row h3 {
+    flex: 1 1 140px;
+  }
+  .detail .row em {
+    flex: none;
+  }
+  .live .el-dialog {
+    max-width: calc(100% - 28px);
+    margin: 3vh auto;
+    margin-block: 3dvh;
+    max-height: 94vh;
+    max-height: 94dvh;
+    display: flex;
+    flex-direction: column;
+  }
+  .live .el-dialog .el-dialog__body {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 3px 2px 6px;
+    margin-inline: -2px;
+  }
+  .live .el-dialog .el-dialog__header {
+    flex-shrink: 0;
+  }
+  .el-dialog .el-radio-group {
+    row-gap: 4px;
+  }
+  .el-dialog .el-radio {
+    min-height: 36px;
+    height: auto;
+    white-space: normal;
+  }
+  .el-dialog .el-radio__label {
+    overflow-wrap: anywhere;
+  }
+  .el-message-box .el-message-box__btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .el-message-box .el-message-box__btns button {
+    margin: 0;
+    min-height: 40px;
+    flex: 1 1 auto;
+  }
+}
+
+.queue-heading {
+  margin: 24px 0 12px;
+}
+.live .item small {
+  display: block;
+  color: #985126;
+  font-size: 12px;
+  margin-top: 5px;
+}
+.role-picker {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 3px;
+  padding: 4px;
+  border-radius: 14px;
+  background: #eef0e9;
+}
+.role-picker label {
+  position: relative;
+  cursor: pointer;
+}
+.role-picker input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  margin: 0;
+}
+.role-picker span {
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+  border-radius: 11px;
+  color: #55635c;
+  font-size: 14px;
+  font-weight: 600;
+  transition:
+    color 0.18s,
+    background-color 0.18s,
+    box-shadow 0.18s;
+}
+.role-picker label:hover span {
+  color: var(--green);
+}
+.role-picker input:checked + span {
+  background: var(--green);
+  color: #fffdf6;
+  box-shadow: 0 3px 8px #1b39261c;
+}
+.role-picker input:focus-visible + span {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+.live main.authPage > .sign-in {
+  margin-top: 0;
+}
+.live .sign-in .el-alert {
+  margin: 0;
 }
 .live main > .narrow {
   margin-top: 6vh;
@@ -972,16 +1515,15 @@ function realName() {
 .live .el-alert {
   margin-bottom: 18px;
 }
-.live .el-dialog {
-  margin-top: 5vh;
+@media (min-width: 621px) {
+  .live .el-dialog {
+    margin-top: 5vh;
+  }
 }
 .live .stack {
   gap: 13px;
 }
 @media (max-width: 620px) {
-  .connect {
-    font-size: 11px;
-  }
   header .wrap {
     height: auto;
     flex-wrap: wrap;

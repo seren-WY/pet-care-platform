@@ -20,4 +20,21 @@ public class ServiceOrder {
     private BigDecimal amount;
     private Integer settleStatus;
     private LocalDateTime createTime;
+    @TableField(exist = false) private Pet pet;
+    @TableField(exist = false) private HealthSnapshot healthSnapshot;
+    @TableField(exist = false) private java.util.Map<String,Object> handover;
+    @TableField(exist = false) private Integer trustScore;
+    @TableField(exist = false) private boolean cancelPending;
+    @TableField(exist = false) private LocalDateTime acceptDeadline;
+    @TableField(exist = false) private java.util.List<java.util.Map<String,Object>> events;
+    @TableField(exist = false) private java.util.List<java.util.Map<String,Object>> applications;
+    @TableField(exist = false) private java.util.List<java.util.Map<String,Object>> credentialViews;
+    @TableField(exist = false) private Long activeSeconds;
+    @TableField(exist = false) private LocalDateTime serverTime;
+    @TableField(exist = false) private Long originalOrderId;
+    @TableField(exist = false) private Long previousSitterId;
+    @TableField(exist = false) private Long replacementOrderId;
+    @TableField(exist = false) private String credentialStatus;
+    @TableField(exist = false) private java.time.LocalDateTime credentialFrom;
+    @TableField(exist = false) private java.time.LocalDateTime credentialUntil;
 }

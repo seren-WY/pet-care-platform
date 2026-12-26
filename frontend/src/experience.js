@@ -1,5 +1,4 @@
 import { taskLabels } from "./serviceView.js";
-// Presentation only. Neither server responses nor order records are mutated here.
 export const criticalStates = [
   "紧急挂起",
   "紧急处理中",
@@ -22,10 +21,6 @@ export function prioritized(list, getStatus) {
   return list
     .slice()
     .sort((a, b) => priority(getStatus(a)) - priority(getStatus(b)));
-}
-export function frontStatus(o) {
-  if (o.request && priority(o.status) === 100) return "审核中";
-  return o.status === "凭证生效" ? "已核验" : o.status;
 }
 export function filters(list, getState, all, labels = {}) {
   const counts = new Map();
@@ -80,27 +75,24 @@ export function readableTime(value) {
   });
 }
 
-// Keep only editable fields, never identifiers of the logged-in owner, prices fixed by the catalog or credentials.
-const fields = {
-  mock: ["petId", "time", "area", "address", "entry", "health", "memo"],
-  api: [
-    "petId",
-    "appointmentTime",
-    "accessMethod",
-    "mentalState",
-    "skinWound",
-    "vomitDiarrhea",
-    "medicationRecord",
-    "amount",
-  ],
-};
-function pick(mode, form) {
+// 草稿不保存账号、固定价格或入户凭证。
+const fields = [
+  "petId",
+  "appointmentTime",
+  "accessMethod",
+  "mentalState",
+  "skinWound",
+  "vomitDiarrhea",
+  "medicationRecord",
+  "amount",
+];
+function pick(form) {
   return Object.fromEntries(
-    fields[mode].filter((k) => Object.hasOwn(form, k)).map((k) => [k, form[k]]),
+    fields.filter((k) => Object.hasOwn(form, k)).map((k) => [k, form[k]]),
   );
 }
-export function createDrafts(mode, owner, storage, cache = new Map()) {
-  const prefix = "pawday:booking:v1:" + mode + ":" + owner + ":";
+export function createDrafts(owner, storage, cache = new Map()) {
+  const prefix = "pawday:booking:v1:api:" + owner + ":";
   const key = (id) => prefix + id;
   function read(id) {
     const k = key(id);
@@ -108,7 +100,7 @@ export function createDrafts(mode, owner, storage, cache = new Map()) {
     try {
       const saved = JSON.parse(storage()?.getItem(k) ?? "null");
       return saved && typeof saved === "object" && !Array.isArray(saved)
-        ? pick(mode, saved)
+        ? pick(saved)
         : null;
     } catch {
       return null;
@@ -116,7 +108,7 @@ export function createDrafts(mode, owner, storage, cache = new Map()) {
   }
   function save(id, form) {
     const k = key(id);
-    const snapshot = JSON.stringify(pick(mode, form));
+    const snapshot = JSON.stringify(pick(form));
     cache.set(k, JSON.parse(snapshot));
     try {
       const area = storage();
@@ -150,18 +142,15 @@ export function createDrafts(mode, owner, storage, cache = new Map()) {
     const result = { ...defaults, ...cached };
     if (!allowedPets.some((p) => p.id === result.petId)) {
       result.petId = undefined;
-      const details =
-        mode === "mock"
-          ? ["health", "memo"]
-          : ["mentalState", "skinWound", "vomitDiarrhea", "medicationRecord"];
+      const details = [
+        "mentalState",
+        "skinWound",
+        "vomitDiarrhea",
+        "medicationRecord",
+      ];
       for (const key of details) result[key] = defaults[key];
     }
     if (fixedAmount) result.amount = defaults.amount;
-    if (mode === "mock")
-      result.health =
-        Array.isArray(result.health) && result.health.length === 4
-          ? [...result.health]
-          : defaults.health;
     return result;
   }
   return { save, remove, read, clear, restore };

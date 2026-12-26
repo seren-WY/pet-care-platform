@@ -1,10 +1,9 @@
 import { ref, watch, computed, shallowReactive } from "vue";
 import { createDrafts } from "./experience";
-export function useDrafts(mode, owner, form, active) {
+export function useDrafts(owner, form, active) {
   const notice = ref("");
   const drafts = computed(() =>
     createDrafts(
-      mode,
       owner.value,
       () => window.sessionStorage,
       shallowReactive(new Map()),

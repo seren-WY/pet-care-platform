@@ -29,7 +29,7 @@ defineEmits(["pick"]);
     <input
       type="file"
       :multiple="multiple"
-      accept="image/*"
+      accept="image/jpeg,image/png,image/webp"
       :disabled="reading || disabled"
       :aria-label="multiple ? '服务照片' : '核验照片'"
       @change="$emit('pick', $event)"

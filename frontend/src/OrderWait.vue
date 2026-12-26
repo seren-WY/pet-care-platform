@@ -2,12 +2,11 @@
 import { computed, ref, onUnmounted } from "vue";
 import { Clock3 } from "lucide-vue-next";
 import { waitingInfo } from "./serviceView";
-const props = defineProps({ order: Object, detail: Boolean, demo: Boolean });
+const props = defineProps({ order: Object, detail: Boolean });
 const clock = ref(Date.now());
 const timer = setInterval(() => (clock.value = Date.now()), 15000);
 onUnmounted(() => clearInterval(timer));
-const minutes =
-  Number(import.meta.env.VITE_DISPATCH_MINUTES) || (props.demo ? 30 : 0);
+const minutes = Number(import.meta.env.VITE_DISPATCH_MINUTES) || 0;
 const status = computed(() => waitingInfo(props.order, clock.value, minutes));
 </script>
 <template>
@@ -27,9 +26,6 @@ const status = computed(() => waitingInfo(props.order, clock.value, minutes));
         }}{{ status.waiting ? " · " + status.waiting : "" }}</b
       >
       <p v-if="status.overdue">此订单尚未被接取，可由客服协助派单。</p>
-      <p v-else-if="demo">
-        演示按 {{ minutes }} 分钟判断超时，超时后由客服协助派单。
-      </p>
       <p v-else-if="status.deadline">
         接单截止时间
         {{

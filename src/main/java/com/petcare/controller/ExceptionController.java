@@ -21,9 +21,15 @@ public class ExceptionController {
         return Result.success(exceptionService.report(dto));
     }
 
+    @PostMapping("/{id}/intervene")
+    public Result<Void> intervene(@PathVariable Long id) {
+        exceptionService.intervene(id);
+        return Result.success();
+    }
+
     @PostMapping("/{id}/handle")
-    public Result<Void> handle(@PathVariable Long id, @RequestParam String result) {
-        exceptionService.handle(id, result);
+    public Result<Void> handle(@PathVariable Long id, @RequestParam String result, @RequestParam(defaultValue = "") String action) {
+        exceptionService.handle(id, result, action);
         return Result.success();
     }
 }

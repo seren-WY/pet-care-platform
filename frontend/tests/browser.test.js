@@ -1,10 +1,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 
-// Run npm run build and npm run offline before this suite. All API calls are local fixtures.
 let browser;
 before(async () => {
   browser = await chromium.launch({
@@ -32,11 +30,6 @@ async function setup(t, handle) {
     await p.close();
     assert.deepEqual(errors, []);
   });
-  if (!handle) {
-    await p.goto(pathToFileURL(resolve("PawDay.html")).href);
-    await p.locator(".hero").waitFor();
-    return p;
-  }
   await p.route("**/*", async (route) => {
     const req = route.request(),
       url = new URL(req.url());
@@ -45,15 +38,22 @@ async function setup(t, handle) {
       const path = url.pathname === "/" ? "/index.html" : url.pathname;
       return route.fulfill({ path: resolve("dist" + path) });
     }
-    const payload = await handle(url.pathname.slice(5), req.postDataJSON());
+    const isFile = req
+      .headers()
+      ["content-type"]?.startsWith("multipart/form-data");
+    const payload = await handle(
+      url.pathname.slice(5),
+      isFile ? req.postDataBuffer() : req.postDataJSON(),
+    );
     await route.fulfill({
       json: payload?.code ? payload : { code: 200, data: payload },
     });
   });
-  await p.goto("http://pawday.test/?mode=api");
+  await p.goto("http://pawday.test/", { timeout: 30000 });
   return p;
 }
-async function signIn(p) {
+async function signIn(p, role) {
+  await p.getByRole("radio", { name: role, exact: true }).check();
   await p.getByPlaceholder("用户名").fill("test");
   await p.getByPlaceholder("密码", { exact: true }).fill("test");
   await p.getByRole("button", { name: "登录" }).click();
@@ -83,7 +83,21 @@ test("接口版 · 接单、核验、服务、报告失败重试、确认与评�
     calls.push(k);
     switch (k) {
       case "auth/login":
-        return { id: role === "SITTER" ? 2 : 1, role, realNameStatus: 1 };
+        return {
+          id: role === "SITTER" ? 2 : 1,
+          role,
+          realNameStatus: 1,
+          auditStatus: 1,
+        };
+      case "auth/me":
+        return { id: 2, role: "SITTER", realNameStatus: 1, auditStatus: 1 };
+      case "auth/logout":
+        return true;
+      case "service-record/photos":
+        assert.match(data.toString("latin1"), /name="files"/);
+        return true;
+      case "notices":
+        return [];
       case "pet/list":
         return [{ id: 6, type: "DOG", name: "布丁" }];
       case "service-type/list":
@@ -104,6 +118,7 @@ test("接口版 · 接单、核验、服务、报告失败重试、确认与评�
           order: {
             orderId: item.id,
             orderStatus: item.status,
+            serverTime: item.appointmentTime,
             sitterId: item.sitterId,
           },
         };
@@ -139,7 +154,7 @@ test("接口版 · 接单、核验、服务、报告失败重试、确认与评�
     }
   });
   const click = (label) => text(p, label).click();
-  await signIn(p);
+  await signIn(p, "宠托师");
   await p.locator(".order").first().click();
   await click("确认接单");
   await click("刷新订单进度");
@@ -164,7 +179,7 @@ test("接口版 · 接单、核验、服务、报告失败重试、确认与评�
     "补水",
     "门窗检查",
   ]);
-  await p.locator(".detail .el-input-number input").first().fill("30");
+  await p.getByRole("timer").waitFor();
   await click("结束服务并生成报告");
   await text(p, "请至少添加 1 张服务照片").waitFor();
   assert.equal(calls.includes("service-record/finish"), false);
@@ -172,7 +187,7 @@ test("接口版 · 接单、核验、服务、报告失败重试、确认与评�
     .locator("input[type=file]")
     .setInputFiles([photo, resolve("src/images/feeding.webp")]);
   await p.getByLabel("移除照片 2").click();
-  assert.equal(await p.locator(".detail .el-input-number").count(), 1);
+  assert.equal(await p.locator(".detail .el-input-number").count(), 0);
   assert.match(await p.locator(".task-summary").innerText(), /1 张照片/);
   await click("检查牵引绳");
   assert.match(await p.locator(".task-summary").innerText(), /1 \/ 5/);
@@ -196,7 +211,7 @@ test("接口版 · 接单、核验、服务、报告失败重试、确认与评�
   await close(p);
   await click("退出");
   role = "PET_OWNER";
-  await signIn(p);
+  await signIn(p, "宠主");
   await p.locator(".report-shortcut").click();
   await p.locator(".visit").waitFor();
   assert.doesNotMatch(
@@ -228,7 +243,7 @@ test("接口版 · 看板支持分布、趋势、混合与无数据，刷新后�
   const p = await setup(t, (k) =>
     k === "auth/login" ? { id: 3, role: "ADMIN" } : summary,
   );
-  await signIn(p);
+  await signIn(p, "管理员");
   const check = async (n) => {
     if (n === 0) await text(p, "暂无统计图表数据").waitFor();
     else
@@ -265,94 +280,38 @@ test("接口版 · 看板支持分布、趋势、混合与无数据，刷新后�
     await check(n);
   }
 });
-test("离线版 · 手机首屏、优先报告、核验前后凭证及服务评价", async (t) => {
-  const p = await setup(t);
-  const click = (label) => text(p, label).click();
-  const change = async (role) => {
-    await p.locator(".switch").click();
-    await click("演示 · " + role + "端");
-  };
-  const first = () => p.locator(".order").first().click();
-  await p.setViewportSize({ width: 390, height: 844 });
-  const visibleServices = async () => {
-    const y = (await p.locator(".main-nav").boundingBox()).y;
-    const rect = await p.locator(".service").last().boundingBox();
-    assert.ok(rect.y + rect.height <= y);
-  };
-  await visibleServices();
-  await p.locator(".report-shortcut").click();
-  await p.locator(".visit").waitFor();
-  await click("确认服务完成");
-  await close(p);
-  await visibleServices();
-  await p.locator(".service").first().click();
-  await p.getByPlaceholder("街道、小区及门牌号").fill("测试用地址");
-  await click("发布预约");
-  await change("宠托师");
-  await first();
-  await click("确认接单");
-  assert.equal(await text(p, "查看模拟密码").count(), 0);
-  await click("前往交接核验");
-  assert.equal(await text(p, "查看模拟密码").count(), 0);
-  await p.locator("input[type=file]").setInputFiles(photo);
-  await click("提交核验");
-  await text(p, "查看模拟密码").waitFor();
-  assert.match(await p.locator(".entry-window").innerText(), /凭证已生效/);
-  await click("开始服务");
-  await p.locator("input[type=file]").setInputFiles(photo);
-  await click("结束服务并生成报告");
-  await p.locator(".visit").waitFor();
-  await text(p, "查看模拟密码").click();
-  await p.getByText(/隐藏密码/).click();
-  await text(p, "查看模拟密码").click();
-  assert.equal(
-    await p.evaluate(
-      () => JSON.parse(localStorage.pawday).orders[0].logs.length,
-    ),
-    2,
-  );
-  await close(p);
-  await change("宠主");
-  await p.locator(".report-shortcut").click();
-  await click("确认服务完成");
-  await p.getByPlaceholder("写下服务体验").fill("细心");
-  await click("提交评价");
-  await p.locator(".detail em").getByText("已评价", { exact: true }).waitFor();
-  await close(p);
-  await change("管理员");
-  await p.locator("canvas").nth(4).waitFor();
-});
-
-test("接口版 · 标签写入失败不会误报成功，重登后读取本机保存的标签", async (t) => {
-  const p = await setup(t, (k) =>
-    k === "auth/login" ? { id: 2, role: "SITTER", realNameStatus: 1 } : [],
-  );
-  await signIn(p);
+test("接口版 · 标签保存失败保留选择，重登后读取账号标签", async (t) => {
+  let tags = [],
+    first = true;
+  const p = await setup(t, (k, data) => {
+    if (k === "auth/login" || k === "auth/me")
+      return { id: 2, role: "SITTER", realNameStatus: 1, auditStatus: 1, tags };
+    if (k === "auth/tags") {
+      if (first) {
+        first = false;
+        return { code: 500, msg: "标签保存失败" };
+      }
+      tags = data;
+    }
+    return [];
+  });
+  await signIn(p, "宠托师");
   await text(p, "个人中心").click();
   await text(p, "擅长猫咪").click();
-  await p.evaluate(() => {
-    const write = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (key, value) {
-      if (key === "pawday:tags:2") {
-        Storage.prototype.setItem = write;
-        throw new DOMException("Storage full", "QuotaExceededError");
-      }
-      return write.call(this, key, value);
-    };
-  });
   await text(p, "保存标签").click();
-  await text(p, "未能保存标签，请检查浏览器存储设置").waitFor();
-  assert.equal(await text(p, "标签已保存在当前浏览器").count(), 0);
+  await text(p, "标签保存失败").waitFor();
+  assert.deepEqual(tags, []);
   await text(p, "保存标签").click();
-  await text(p, "标签已保存在当前浏览器").waitFor();
+  await text(p, "擅长标签已保存").waitFor();
   await text(p, "退出").click();
-  await signIn(p);
+  await signIn(p, "宠托师");
   await text(p, "个人中心").click();
-  await text(p, "擅长猫咪").waitFor();
   assert.ok(await p.getByRole("checkbox", { name: "擅长猫咪" }).isChecked());
 });
-test("接口版 · 未实名时引导认证，只有实名成功才出现接单按钮", async (t) => {
+test("接口版 · 未实名时引导认证，实名且资质通过才能接单", async (t) => {
   const calls = [];
+  let auditStatus = 0,
+    realNameStatus = 0;
   const item = {
     id: 8,
     status: "PENDING_ACCEPT",
@@ -366,7 +325,10 @@ test("接口版 · 未实名时引导认证，只有实名成功才出现接单�
     switch (k) {
       case "auth/login":
         return { id: 2, role: "SITTER", realNameStatus: 0 };
+      case "auth/me":
+        return { id: 2, role: "SITTER", auditStatus, realNameStatus };
       case "auth/real-name/2":
+        realNameStatus = 1;
         return { realNameStatus: 1 };
       case "order/list":
         return [item];
@@ -376,7 +338,7 @@ test("接口版 · 未实名时引导认证，只有实名成功才出现接单�
         return [];
     }
   });
-  await signIn(p);
+  await signIn(p, "宠托师");
   await p.locator(".order").first().click();
   await p.locator(".detail .wait-note.overdue").waitFor();
   assert.equal(await text(p, "确认接单").count(), 0);
@@ -384,6 +346,12 @@ test("接口版 · 未实名时引导认证，只有实名成功才出现接单�
   await text(p, "提交实名认证").click();
   await text(p, "实名认证已完成").waitFor();
   await text(p, "接单大厅").click();
+  await p.locator(".order").first().click();
+  await text(p, "资质待审核，通过后即可接单。").waitFor();
+  assert.equal(await text(p, "确认接单").count(), 0);
+  auditStatus = 1;
+  await close(p);
+  await text(p, "刷新").click();
   await p.locator(".order").first().click();
   await text(p, "确认接单").waitFor();
   assert.equal(calls.includes("order/8/accept"), false);
@@ -408,7 +376,7 @@ test("接口版 · 宠主返回页面后获知新报告，订单详情打开时�
     if (k === "report/order/4") return { orderId: 4, trustScore: 99 };
     return [];
   });
-  await signIn(p);
+  await signIn(p, "宠主");
   await p.locator(".order").first().waitFor();
   assert.equal(await p.locator(".report-shortcut").count(), 0);
   item.status = "REPORT_PENDING";
@@ -420,62 +388,6 @@ test("接口版 · 宠主返回页面后获知新报告，订单详情打开时�
   await p.waitForTimeout(120);
   assert.equal(reads, n);
 });
-test("离线版 · 超时订单由客服派单，交接差异需宠主确认后由宠托师开始", async (t) => {
-  const p = await setup(t);
-  const change = async (role) => {
-    await p.locator(".switch").click();
-    await text(p, "演示 · " + role + "端").click();
-  };
-  const openOrder = () =>
-    p.locator(".order").filter({ hasText: "2026107" }).first().click();
-  await change("管理员");
-  await text(p, "订单监管").click();
-  await openOrder();
-  await p.locator(".detail .wait-note.overdue").waitFor();
-  const dispatch = text(p, "客服派单");
-  assert.equal(await dispatch.isDisabled(), true);
-  await p.locator(".detail .el-select").click();
-  await p
-    .locator(".el-select-dropdown__item")
-    .filter({ hasText: "陈一诺" })
-    .first()
-    .click();
-  await dispatch.click();
-  await close(p);
-  await change("宠托师");
-  await text(p, "我的订单").click();
-  await openOrder();
-  await text(p, "前往交接核验").click();
-  await p.locator(".detail input[type=file]").setInputFiles(photo);
-  await p
-    .getByPlaceholder("与预约时的健康状况有差异请说明，提交后等待宠主确认")
-    .fill("食欲下降");
-  await text(p, "提交核验").click();
-  await p.locator(".detail .branch").waitFor();
-  assert.equal(await text(p, "开始服务").count(), 0);
-  assert.equal(await text(p, "查看模拟密码").count(), 0);
-  await close(p);
-  await change("宠主");
-  await text(p, "我的订单").click();
-  await openOrder();
-  await text(p, "确认差异，允许继续服务").click();
-  assert.equal(
-    await p.evaluate(
-      () =>
-        JSON.parse(localStorage.pawday).orders.find((o) => o.id === 2026107)
-          .start ?? null,
-    ),
-    null,
-  );
-  await close(p);
-  await change("宠托师");
-  await text(p, "我的订单").click();
-  await openOrder();
-  await text(p, "开始服务").click();
-  await p.locator(".task-summary").waitFor();
-  assert.match(await p.locator(".task-summary").innerText(), /0 \/ 4/);
-});
-
 test("宠物接口暂不可用时仍可查看订单和服务目录", async (t) => {
   const p = await setup(t, (k) => {
     if (k === "auth/login")
@@ -490,10 +402,373 @@ test("宠物接口暂不可用时仍可查看订单和服务目录", async (t) =
       ];
     return [];
   });
-  await signIn(p);
+  await signIn(p, "宠主");
   await text(p, "宠物档案暂不可用").waitFor();
   await p.locator(".order").first().waitFor();
   await p.locator(".service").first().click();
   await text(p, "宠物档案暂不可用，请先刷新档案").waitFor();
   assert.equal(await p.locator(".el-dialog").count(), 0);
+});
+
+test("登录可选三种身份，注册手机号在密码前且不开放管理员注册", async (t) => {
+  const calls = [];
+  const p = await setup(t, (k, data) => {
+    calls.push([k, data]);
+    if (k === "auth/login") return { id: 8, role: "SITTER" };
+    return [];
+  });
+  await p.setViewportSize({ width: 320, height: 720 });
+  assert.equal(await p.getByRole("radio").count(), 3);
+  await signIn(p, "管理员");
+  await text(p, "账号与所选身份不符，请切换身份后重新登录").waitFor();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0][1], { username: "test", password: "test" });
+  await text(p, "注册新账号").click();
+  assert.equal(await p.getByRole("radio").count(), 2);
+  assert.equal(await p.getByRole("radio", { name: "管理员" }).count(), 0);
+  assert.deepEqual(
+    await p
+      .locator(".sign-in .el-input input")
+      .evaluateAll((list) => list.map((x) => x.placeholder)),
+    ["用户名", "手机号", "密码"],
+  );
+  await p.getByRole("radio", { name: "宠托师" }).check();
+  await p.getByPlaceholder("手机号").fill("13800000001");
+  await p.getByPlaceholder("密码", { exact: true }).fill("test-password");
+  await text(p, "注册").click();
+  await text(p, "注册成功，请登录").waitFor();
+  assert.equal(calls[1][1].role, "SITTER");
+  assert.equal(calls[1][1].phone, "13800000001");
+  assert.ok(await p.getByRole("radio", { name: "宠托师" }).isChecked());
+  assert.ok(
+    await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+  );
+});
+
+test("选错身份后可切换身份，按回车重新登录", async (t) => {
+  const p = await setup(t, (k) =>
+    k === "auth/login" ? { id: 2, role: "SITTER", realNameStatus: 1 } : [],
+  );
+  await signIn(p, "宠主");
+  await p.locator(".sign-in .el-alert").waitFor();
+  await p.getByRole("radio", { name: "宠托师" }).check();
+  await p.locator(".sign-in .el-alert").waitFor({ state: "hidden" });
+  await p.getByPlaceholder("密码", { exact: true }).press("Enter");
+  await text(p, "退出").waitFor();
+});
+
+test("宠主打开通知时，详情读取成功才标记已读", async (t) => {
+  let seen = 0,
+    opened = 0;
+  const notice = {
+    id: 8,
+    kind: "L3",
+    orderId: 32,
+    createdAt: "2026-12-20T17:08:00",
+    message: "紧急异常，服务已暂停",
+  };
+  const p = await setup(t, (k) => {
+    if (k === "auth/login")
+      return { id: 3, role: "PET_OWNER", realNameStatus: 1 };
+    if (k === "notices") {
+      const other = {
+        ...notice,
+        id: 9,
+        kind: "HANDOVER",
+        urgent: 0,
+        message: "交接差异待查看",
+      };
+      return seen ? [other] : [notice, other];
+    }
+    if (k === "notices/9/read") {
+      seen += 10;
+      return true;
+    }
+    if (k === "notices/8/read") {
+      seen++;
+      return true;
+    }
+    if (k === "order/32")
+      return ++opened === 1
+        ? { code: 503, msg: "读取订单失败" }
+        : { id: 32, ownerId: 3, status: "L3_PROCESSING", serviceTypeId: 4 };
+    return [];
+  });
+  await signIn(p, "宠主");
+  const link = p.locator(".notice-entry").filter({ hasText: "紧急异常" });
+  await link.click();
+  await text(p, "读取订单失败").waitFor();
+  assert.equal(seen, 0);
+  await link.click();
+  await p.locator(".detail").waitFor();
+  await link.waitFor({ state: "detached" });
+  await p
+    .locator(".notice-entry")
+    .filter({ hasText: "交接差异待查看" })
+    .waitFor();
+  assert.equal(seen, 1);
+  assert.equal(await p.locator(".order-notices.urgent").count(), 0);
+  assert.match(await p.locator(".detail").innerText(), /紧急处理中/);
+});
+test("管理员首次介入单独留痕，审核退单可选择重新派单", async (t) => {
+  const event = {
+    id: 9,
+    orderId: 32,
+    level: "L3",
+    description: "紧急情况",
+    status: "OPEN",
+  };
+  const application = {
+    id: 11,
+    orderId: 80,
+    applyRole: "SITTER",
+    reason: "临时不能到岗",
+    status: "PENDING",
+  };
+  let audit;
+  const p = await setup(t, (k, data) => {
+    if (k === "auth/login") return { id: 1, role: "ADMIN" };
+    if (k === "stats/overview") return { avgL3ResponseTime: null };
+    if (k === "admin/exceptions") return [event];
+    if (k === "exception/9/intervene") {
+      event.status = "PROCESSING";
+      event.startedAt = "2026-12-20T17:08:00";
+      return true;
+    }
+    if (k === "exception/9/handle") {
+      event.status = "CLOSED";
+      return true;
+    }
+    if (k === "admin/cancel-applies") return [application];
+    if (k === "admin/cancel-applies/11/audit") {
+      audit = data;
+      application.status = "APPROVED";
+      return true;
+    }
+    return [];
+  });
+  await signIn(p, "管理员");
+  await p.locator(".event-alert").click();
+  await p.locator(".item").filter({ hasText: "紧急情况" }).click();
+  const dialog = p.locator(".el-dialog:visible");
+  assert.equal(await dialog.getByText("确认提交").count(), 0);
+  await dialog.getByText("开始介入").click();
+  await dialog.getByText(/已介入/).waitFor();
+  await dialog.locator("textarea").fill("已联系宠主");
+  await dialog.getByText("确认提交").click();
+  await text(p, "异常处理结果已提交").waitFor();
+  assert.equal(event.status, "CLOSED");
+  await text(p, "审核中心").click();
+  await p.locator(".item").filter({ hasText: "临时不能到岗" }).click();
+  await dialog.getByText("通过后重新派单").click();
+  await dialog.locator("textarea").fill("同意退单");
+  await dialog.getByText("确认提交").click();
+  await text(p, "审核意见已提交").waitFor();
+  assert.deepEqual(audit, { pass: true, remark: "同意退单", reassign: true });
+});
+
+async function assertFits(page, selectors) {
+  const overflow = await page.evaluate((selectors) => {
+    const width = document.documentElement.clientWidth;
+    return [document.documentElement, ...document.querySelectorAll(selectors)]
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return (
+          r.width &&
+          (el.scrollWidth > el.clientWidth + 2 ||
+            r.left < -2 ||
+            r.right > width + 2)
+        );
+      })
+      .map((el) => [el.className, el.clientWidth, el.scrollWidth]);
+  }, selectors);
+  assert.deepEqual(overflow, []);
+}
+
+test("手机端提前签到可退出或确认，凭证按服务端时间显示", async (t) => {
+  const item = {
+    id: 16,
+    ownerId: 1,
+    sitterId: 2,
+    status: "CREDENTIAL_ACTIVE",
+    serviceTypeId: 7,
+    petName: "团子",
+    accessMethod: "PASSWORD",
+    appointmentTime: "2030-12-21T10:00:00",
+    serverTime: "2030-12-21T09:00:00",
+    credentialStatus: "PENDING",
+    credentialFrom: "2030-12-21T09:30:00",
+    credentialUntil: "2030-12-21T10:50:00",
+    healthSnapshot: {
+      mentalState: "健康".repeat(20),
+      medicationRecord: "pet-info-".repeat(24),
+    },
+  };
+  let starts = 0;
+  const p = await setup(t, (k) => {
+    if (k === "auth/login" || k === "auth/me")
+      return { id: 2, role: "SITTER", auditStatus: 1, realNameStatus: 1 };
+    if (k === "order/list") return [item];
+    if (k === "order/16") return item;
+    if (k === "service-record/16/start") {
+      starts++;
+      item.status = "IN_SERVICE";
+      item.credentialUntil = null;
+      return true;
+    }
+    return [];
+  });
+  await p.setViewportSize({ width: 360, height: 760 });
+  await signIn(p, "宠托师");
+  await text(p, "我的订单").click();
+  await p.locator(".order").first().click();
+  await p.locator(".window-warning").waitFor();
+  assert.match(await p.locator(".credential-live").innerText(), /未生效/);
+  assert.equal(await text(p, "查看入户凭证").count(), 0);
+  await p.locator(".el-drawer").evaluate((el) =>
+    el.getAnimations({ subtree: true }).forEach((a) => {
+      if (a.playState === "running" && a.effect.getTiming().iterations === 1)
+        a.finish();
+    }),
+  );
+  await assertFits(
+    p,
+    ".detail,.detail > section,.el-drawer__body,.window-warning",
+  );
+  await text(p, "开始服务").click();
+  await text(p, "暂不开始").click();
+  assert.equal(starts, 0);
+  await text(p, "开始服务").click();
+  await text(p, "仍然开始").click();
+  await p.getByRole("timer").waitFor();
+  assert.equal(starts, 1);
+});
+test("异常处理在窄屏下容纳长说明，介入及办结操作可达", async (t) => {
+  const event = {
+    id: 11,
+    orderId: 897345,
+    level: "L2",
+    status: "OPEN",
+    description: "护理说明" + "abc0123".repeat(65),
+    createTime: "2026-12-20T09:00:00",
+  };
+  const p = await setup(t, (k) => {
+    if (k === "auth/login") return { id: 3, role: "ADMIN" };
+    if (k === "stats/overview") return { avgL3ResponseTime: null };
+    if (k === "admin/exceptions")
+      return [
+        event,
+        {
+          ...event,
+          id: 12,
+          orderId: 45,
+          level: "L3",
+          status: "CLOSED",
+          startedAt: "2026-12-20T09:05:00",
+          resolvedAt: "2026-12-20T10:09:00",
+          description: "紧急事件",
+          handleResult: "已妥善处理",
+        },
+      ];
+    if (k === "exception/11/intervene") {
+      event.status = "PROCESSING";
+      event.startedAt = "2026-12-20T09:30:00";
+      return true;
+    }
+    return [];
+  });
+  await p.setViewportSize({ width: 320, height: 640 });
+  await signIn(p, "管理员");
+  await p.locator(".event-alert").click();
+  await p.locator(".case-entry").first().waitFor();
+  for (const width of [320, 375, 430]) {
+    await p.setViewportSize({ width, height: 700 });
+    await assertFits(
+      p,
+      ".queue-panel,.case-entry,.case-title,.case-description,.case-dates",
+    );
+  }
+  await p.setViewportSize({ width: 320, height: 640 });
+  assert.ok(
+    (await p.locator(".case-description").first().boundingBox()).height < 90,
+  );
+  await p.locator(".case-entry").first().click();
+  await text(p, "开始介入").waitFor();
+  assert.ok(
+    (await p.locator(".el-dialog").innerText()).includes(event.description),
+  );
+  await text(p, "开始介入").click();
+  await p.locator(".el-dialog textarea").fill("核对情况后恢复");
+  const confirm = text(p, "确认提交");
+  await confirm.scrollIntoViewIfNeeded();
+  await assertFits(
+    p,
+    ".el-dialog,.el-dialog__body,.el-dialog .stack,.el-dialog .primary",
+  );
+  await confirm.click({ trial: true });
+});
+
+test("直接查看订单不消除未读通知，已处置的紧急消息不再高亮", async (t) => {
+  let reads = 0;
+  const order = { id: 31, ownerId: 4, serviceTypeId: 4, status: "CANCELLED" };
+  const p = await setup(t, (k) => {
+    if (k === "auth/login")
+      return { id: 4, role: "PET_OWNER", realNameStatus: 1 };
+    if (k === "order/owner/4") return [order];
+    if (k === "order/31") return order;
+    if (k === "notices")
+      return [
+        {
+          id: 45,
+          kind: "L3",
+          orderId: 31,
+          urgent: 0,
+          message: "紧急异常已处理，请查看处理记录",
+        },
+      ];
+    if (k === "notices/45/read") {
+      reads++;
+      return true;
+    }
+    return [];
+  });
+  await signIn(p, "宠主");
+  const entry = p.locator(".notice-entry");
+  await entry.waitFor();
+  assert.equal(await p.locator(".order-notices.urgent").count(), 0);
+  await p.locator(".order").first().click();
+  await p.locator(".detail").waitFor();
+  await close(p);
+  assert.equal(reads, 0);
+  await entry.click();
+  await entry.waitFor({ state: "detached" });
+  assert.equal(reads, 1);
+});
+test("服务前凭证已过截止时间时隐藏入口并提示超时", async (t) => {
+  const order = {
+    id: 42,
+    sitterId: 5,
+    serviceTypeId: 7,
+    accessMethod: "PASSWORD",
+    status: "CREDENTIAL_ACTIVE",
+    appointmentTime: "2030-12-21T10:00:00",
+    credentialStatus: "EXPIRED",
+    credentialFrom: "2030-12-21T09:30:00",
+    credentialUntil: "2030-12-21T10:50:00",
+    serverTime: "2030-12-21T10:50:00",
+  };
+  const p = await setup(t, (k) => {
+    if (k === "auth/login" || k === "auth/me")
+      return { id: 5, role: "SITTER", auditStatus: 1, realNameStatus: 1 };
+    if (k === "order/list") return [order];
+    if (k === "order/42") return order;
+    return [];
+  });
+  await signIn(p, "宠托师");
+  await text(p, "我的订单").click();
+  await p.locator(".order").click();
+  await p.locator(".credential-live").waitFor();
+  assert.match(await p.locator(".credential-live").innerText(), /已失效/);
+  assert.equal(await text(p, "查看入户凭证").count(), 0);
+  assert.match(await p.locator(".window-warning").innerText(), /已于.*结束/);
 });

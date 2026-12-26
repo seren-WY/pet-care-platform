@@ -1,4 +1,3 @@
-// Display helpers shared by the order form, task list and service report.
 const common = { litter: "清理排泄物", window: "门窗检查" };
 const feeding = { feed: "添粮", water: "换水", ...common };
 const walking = {
@@ -31,7 +30,6 @@ export function photoTotal(selected, manual) {
   return selected.length || manual;
 }
 
-// The existing service-record and report endpoints both use this DTO.
 export function recordBody(orderId, sitterId, record, checks, selected) {
   return {
     orderId,
@@ -44,42 +42,6 @@ export function recordBody(orderId, sitterId, record, checks, selected) {
 }
 
 const minute = 60000;
-export function credentialView(o, at) {
-  if (o.entry !== "临时密码") return null;
-  const from = Number(o.time) - 30 * minute;
-  const ended =
-    o.end != null && Number.isFinite(Number(o.end)) && Number(o.end) > 0;
-  const to = ended ? Number(o.end) + 30 * minute : Number(o.time) + 90 * minute;
-  const inactive = (label) => ({ valid: false, label, from, to });
-  const afterService = ["报告待确认", "报告异议", "已完成", "已评价"].includes(
-    o.status,
-  );
-  const verified =
-    ["已核验", "凭证生效", "服务中"].includes(o.status) ||
-    (afterService && ended);
-  const waiting = ["待接单", "已接单", "待交接核验", "交接差异"].includes(
-    o.status,
-  );
-  if (
-    !Number.isFinite(from) ||
-    !Number.isFinite(at) ||
-    at >= to ||
-    (!verified && !waiting)
-  )
-    return inactive("凭证已失效");
-  if (o.request) return inactive("审核期间暂不可用");
-  if (!verified) return inactive("等待交接核验");
-  if (at < from) return inactive("凭证未生效");
-  return {
-    valid: true,
-    label: o.logs?.some((l) => l.uid === o.sitter)
-      ? "凭证已使用"
-      : "凭证已生效",
-    from,
-    to,
-  };
-}
-
 export function dateMillis(value) {
   if (value == null || value === "") return NaN;
   const parsed =
@@ -90,6 +52,16 @@ export function dateMillis(value) {
     ? parsed * 1000
     : new Date(parsed).getTime();
 }
+export function checkInWindow(appointment, now) {
+  const scheduled = dateMillis(appointment);
+  if (!Number.isFinite(scheduled)) return null;
+  const from = scheduled - 30 * minute;
+  const until = scheduled + 30 * minute;
+  if (now < from) return { early: true, boundary: from };
+  if (now > until) return { early: false, boundary: until };
+  return null;
+}
+
 export function waitingInfo(o, now, limitMinutes) {
   const since = dateMillis(
     o.pendingSince ?? o.createTime ?? o.createdAt ?? o.created ?? o.orderTime,

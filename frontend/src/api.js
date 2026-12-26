@@ -26,7 +26,7 @@ function failure(body, status, code) {
   if (code != null) error.code = code;
   return error;
 }
-// Spring Result uses code=200 for success even when HTTP is 200 on errors.
+// HTTP 200 仍需检查业务码。
 http.interceptors.response.use(
   ({ data: b }) => {
     if (typeof b === "string" && /^\s*</.test(b))
@@ -56,6 +56,14 @@ const id = (value) => {
   return encodeURIComponent(text);
 };
 export const api = {
+  describeService: (data) => post("/service-type/description", data),
+  notices: () => get("/notices"),
+  readNotice: (n) => post("/notices/" + id(n) + "/read"),
+  intervene: (e) => post("/exception/" + id(e) + "/intervene"),
+  profile: () => get("/auth/me"),
+  logout: () => post("/auth/logout"),
+  tags: (tags) => post("/auth/tags", tags),
+  users: (approved = false) => get("/admin/users", { approved }),
   register: (b) => post("/auth/register", b),
   login: (b) => post("/auth/login", b),
   realName: (u) => post("/auth/real-name/" + id(u)),
@@ -77,16 +85,20 @@ export const api = {
   report: (o) => get("/report/order/" + id(o)),
   confirm: (b) => post("/report/confirm", b),
   incident: (b) => post("/exception/report", b),
-  handle: (e, result) =>
-    post("/exception/" + id(e) + "/handle", null, { result }),
+  handle: (e, result, action) =>
+    post("/exception/" + id(e) + "/handle", null, { result, action }),
   apply: (b) => post("/cancel-apply", b),
-  auditQuery: (a, pass, remark) =>
-    post("/cancel-apply/" + id(a) + "/audit", null, { pass, remark }),
+  auditQuery: (a, pass, remark, reassign) =>
+    post("/cancel-apply/" + id(a) + "/audit", null, { pass, remark, reassign }),
   low: () => get("/admin/low-score-orders"),
   exceptions: () => get("/admin/exceptions"),
   applications: () => get("/admin/cancel-applies"),
-  audit: (a, pass, remark) =>
-    post("/admin/cancel-applies/" + id(a) + "/audit", { pass, remark }),
+  audit: (a, pass, remark, reassign) =>
+    post("/admin/cancel-applies/" + id(a) + "/audit", {
+      pass,
+      remark,
+      reassign,
+    }),
   auditUser: (u, auditStatus) =>
     post("/admin/users/" + id(u) + "/audit", null, { auditStatus }),
   evaluate: (b) => post("/evaluation", b),
@@ -99,7 +111,7 @@ export const states = {
   PENDING_HANDOVER: "待交接核验",
   HANDOVER_CHECKED: "已核验",
   HANDOVER_CONFIRMED: "已核验",
-  ACCESS_ACTIVE: "凭证生效",
+  ACCESS_ACTIVE: "已核验",
   CREDENTIAL_ACTIVE: "凭证生效",
   IN_SERVICE: "服务中",
   REPORT_PENDING: "报告待确认",
@@ -108,13 +120,18 @@ export const states = {
   CANCELLED: "已取消",
   CANCELED: "已取消",
   SUSPENDED: "已挂起",
+  L2_PROCESSING: "客服处理中",
+  L3_PROCESSING: "紧急处理中",
   L2_WAITING_CS: "待客服介入",
   L3_SUSPENDED: "紧急挂起",
   EXCEPTION_PENDING: "异常待处理",
+  交接差异: "交接差异",
+  报告异议: "报告异议",
   CANCEL_PENDING: "取消审核中",
 };
 const stateAliases = {
   HANDOVER_CONFIRMED: "HANDOVER_CHECKED",
+  凭证生效: "ACCESS_ACTIVE",
   CREDENTIAL_ACTIVE: "ACCESS_ACTIVE",
   PENDING_SERVICE: "PENDING_HANDOVER",
   HANDOVER_PASSED: "HANDOVER_CHECKED",
@@ -132,7 +149,6 @@ const stateAliases = {
   紧急处理中: "SUSPENDED",
   待客服介入: "EXCEPTION_PENDING",
   客服处理中: "EXCEPTION_PENDING",
-  // Leave disputed reports and differences distinct from ordinary pending orders.
 };
 export function normalizeState(value) {
   const raw = String(value ?? "").trim();
@@ -142,11 +158,15 @@ export function normalizeState(value) {
   const label = Object.entries(states).find(([, text]) => text === raw);
   return label ? label[0] : raw;
 }
-export function account(data) {
+export function account(data, expectedRole) {
   const u = data?.user || data?.userInfo || data;
   const uid = u?.id ?? u?.userId;
   if (!uid || !roles[u.role])
     throw Error("登录响应缺少用户编号或角色，请核对返回格式");
+  if (expectedRole && u.role !== expectedRole) {
+    setToken(null);
+    throw Error("账号与所选身份不符，请切换身份后重新登录");
+  }
   setToken(data.token || data.accessToken);
   return {
     id: uid,
@@ -154,6 +174,7 @@ export function account(data) {
     name: u.username || u.nickname || roles[u.role],
     realNameStatus: u.realNameStatus,
     auditStatus: u.auditStatus,
+    avgScore: u.avgScore,
     tags: Array.isArray(u.tags) ? u.tags : [],
   };
 }
@@ -191,7 +212,6 @@ export function order(d) {
       extra.handover ?? o.handover ?? extra.handoverCheck ?? o.handoverCheck,
   };
 }
-// Some endpoints wrap the order alongside the pet and service, others return it directly.
 export function mergeOrder(previous, data) {
   const fresh = order(data);
   const defined = Object.fromEntries(
@@ -206,6 +226,8 @@ export function mergeOrder(previous, data) {
   const raw = data.order ?? data;
   if (Object.hasOwn(raw, "sitterId") && raw.sitterId === null && !raw.sitter)
     next.sitterId = null;
+  if (raw.serverTime && raw.credentialStatus)
+    next.credentialUntil = raw.credentialUntil ?? null;
   if (!fresh.health?.mentalState && previous.health)
     next.health = previous.health;
   return next;
@@ -263,7 +285,6 @@ export function distributions(d) {
     .filter(([, values]) => values.length);
 }
 
-// The current dashboard endpoint has no trend; group order creation dates in local time.
 export function orderTrend(orders) {
   const counts = new Map();
   for (const o of orders) {
@@ -280,6 +301,7 @@ export const workLabels = {
   APPROVED: "已通过",
   REJECTED: "已驳回",
   OPEN: "待处理",
+  PROCESSING: "处理中",
   CLOSED: "已处理",
 };
 export function resolvedItem(item) {

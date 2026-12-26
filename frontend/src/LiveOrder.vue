@@ -1,7 +1,8 @@
 <script setup>
+import VisitTimer from "./VisitTimer.vue";
 import PhotoPicker from "./PhotoPicker.vue";
 import OrderProgress from "./OrderProgress.vue";
-import { confirmCancel } from "./confirmAction";
+import { confirmAction, confirmCancel } from "./confirmAction";
 import VisitReport from "./VisitReport.vue";
 import { readableTime } from "./experience";
 import CredentialPanel from "./CredentialPanel.vue";
@@ -10,13 +11,15 @@ import ServiceChecklist from "./ServiceChecklist.vue";
 import { extra, serviceFiles } from "./extensions";
 import {
   taskLabels,
+  dateMillis,
+  checkInWindow,
   recordBody,
   photoTotal,
   verifiedUser,
 } from "./serviceView";
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
 import { msg } from "./messages";
-import { api, states, order } from "./api";
+import { api, states } from "./api";
 const { o, me, title, walk, refresh, focusReport } = defineProps([
   "o",
   "me",
@@ -27,6 +30,68 @@ const { o, me, title, walk, refresh, focusReport } = defineProps([
 ]);
 const emit = defineEmits(["stage", "expired", "verify"]);
 const assignId = ref("");
+const candidates = ref([]);
+const now = ref(Date.now());
+let offset = 0,
+  clock;
+const currentTime = () => Date.now() + offset;
+function tick() {
+  now.value = currentTime();
+}
+watch(
+  () => o.serverTime,
+  (serverTime) => {
+    const timestamp = dateMillis(serverTime);
+    offset = Number.isFinite(timestamp) ? timestamp - Date.now() : 0;
+    tick();
+  },
+  { immediate: true },
+);
+const startWarning = computed(() => {
+  const limit = checkInWindow(o.appointmentTime, now.value);
+  if (!limit) return "";
+  const boundary = readableTime(limit.boundary);
+  return (
+    (limit.early
+      ? boundary + " 起签到可计分。"
+      : "签到计分已于 " + boundary + " 结束。") +
+    "现在签到，时间项得 0 分（满分 25 分）。"
+  );
+});
+async function startVisit() {
+  tick();
+  if (
+    startWarning.value &&
+    !(await confirmAction(
+      "确认现在开始服务？",
+      startWarning.value,
+      "仍然开始",
+      "暂不开始",
+    ))
+  )
+    return;
+  if (!["ACCESS_ACTIVE", "HANDOVER_CHECKED"].includes(state.value)) return;
+  submit(() => api.start(o.id, me.id), "服务已开始");
+}
+let deadlineTimer;
+const dispatchOpen = computed(
+  () =>
+    o.acceptTimeout ||
+    (o.acceptDeadline && new Date(o.acceptDeadline).getTime() <= now.value),
+);
+const qualified = computed(
+  () => verifiedUser(me) && Number(me.auditStatus) === 1,
+);
+async function loadCandidates() {
+  if (
+    me.role === "ADMIN" &&
+    state.value === "PENDING_ACCEPT" &&
+    dispatchOpen.value
+  )
+    candidates.value = (await api.users(true)).filter(
+      (c) => c.id != o.previousSitterId,
+    );
+}
 const difference = computed(
   () => o.handover?.diffDescription || o.diffDescription || "",
 );
@@ -43,7 +108,7 @@ function assignOrder() {
   );
 }
 function acceptOrder() {
-  if (!verifiedUser(me) || me.role !== "SITTER") return;
+  if (!qualified.value || me.role !== "SITTER") return;
   submit(() => api.accept(o.id, me.id), "接单成功，请进行交接核验");
 }
 function confirmDifference() {
@@ -75,7 +140,6 @@ const pair = { orderId: o.id, sitterId: me.id };
 const check = ref({ checkResult: "SAME", diffDescription: "", photoUrl: "" });
 const keys = computed(() => taskLabels(walk));
 const record = ref({
-  duration: o.duration,
   photoCount: o.photoCount,
   remark: o.remark || "",
 });
@@ -101,7 +165,10 @@ const countedPhotos = computed({
 });
 const readImage = (file) =>
   new Promise((resolve, reject) => {
-    if (!file.type.startsWith("image/")) return reject(Error("请选择图片文件"));
+    if (!["image/jpeg", "image/webp", "image/png"].includes(file.type))
+      return reject(Error("请选择 JPG、PNG 或 WebP 照片"));
+    if (file.size > 6 * 1024 * 1024)
+      return reject(Error("每张照片不得超过 6 MB"));
     const reader = new FileReader();
     reader.onload = () => {
       const image = new Image();
@@ -116,6 +183,12 @@ async function addPhotos(event) {
   const files = Array.from(event.target.files || []);
   event.target.value = "";
   if (!files.length) return;
+  if (
+    originals.length + files.length > 12 ||
+    [...originals, ...files].reduce((total, f) => total + f.size, 0) >
+      11 * 1024 * 1024
+  )
+    return msg.warning("最多选择 12 张照片，总大小不能超过 11 MB");
   uploading.value = true;
   try {
     const batch = await Promise.all(files.map(readImage));
@@ -163,7 +236,7 @@ async function execute(fn) {
     busy.value = false;
   }
 }
-// A successful POST must never be retried just because the subsequent GET failed.
+// 提交成功后若读取失败，只重试查询。
 async function sync() {
   const { previous, message } = waitForSync.value;
   await refresh(o.id, previous);
@@ -185,17 +258,7 @@ function handover() {
   if (uploading.value) return msg.warning("核验照片还在读取中");
   const url = check.value.photoUrl?.trim() || "";
   if (!url) return msg.warning("请先添加核验照片");
-  if (!/^data:image\//i.test(url)) {
-    try {
-      const userUrl = new URL(url);
-      if (!["https:", "http:"].includes(userUrl.protocol)) throw Error();
-    } catch {
-      return msg.warning("请填写有效的核验照片链接");
-    }
-  }
   const different = check.value.checkResult === "DIFFERENT";
-  if (different && !extra.confirmDifference)
-    return msg.warning("交接存在差异，请暂停服务并联系宠主和平台");
   if (different && !check.value.diffDescription.trim())
     return msg.warning("请填写差异说明");
   const send = () =>
@@ -209,11 +272,7 @@ function handover() {
       await send();
       emit("stage", o.id, "交接差异");
     }, "交接差异已提交，等待宠主确认");
-  execute(async () => {
-    const result = order(await send()).state;
-    emit("stage", o.id, result || "ACCESS_ACTIVE");
-    msg.success("交接核验已提交");
-  });
+  submit(send, "交接核验已提交");
 }
 function finish() {
   if (uploading.value) return msg.warning("照片仍在读取中");
@@ -223,16 +282,8 @@ function finish() {
     photos.value.length === 0
   )
     return msg.warning("请至少添加 1 张服务照片");
-  if (
-    !finished.value &&
-    (!Number.isInteger(record.value.duration) || record.value.duration < 1)
-  )
-    return msg.warning("请填写实际服务时长");
-  if (
-    !finished.value &&
-    (record.value.duration == null || countedPhotos.value == null)
-  )
-    return msg.warning("请输入实际时长和照片数量");
+  if (!finished.value && countedPhotos.value == null)
+    return msg.warning("请核对照片数量");
   submit(
     async () => {
       const body =
@@ -248,7 +299,11 @@ function finish() {
             uploadingBatch.value = false;
           }
         }
-        await api.finish(body);
+        const receipt = await api.finish(body);
+        if (receipt?.status === "FINISHED") {
+          reportMissing.value = false;
+          return;
+        }
         finished.value = body;
         emit("stage", o.id, "REPORT_PENDING");
       }
@@ -303,8 +358,28 @@ function showReport() {
   });
 }
 onMounted(() => {
+  if (sitter.value) {
+    clock = setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", tick);
+  }
+  if (me.role === "ADMIN" && state.value === "PENDING_ACCEPT") {
+    if (dispatchOpen.value) execute(loadCandidates);
+    else if (o.acceptDeadline)
+      deadlineTimer = setTimeout(
+        () => {
+          tick();
+          execute(loadCandidates);
+        },
+        new Date(o.acceptDeadline) - now.value + 50,
+      );
+  }
   if (focusReport && owner.value && state.value === "REPORT_PENDING")
     showReport();
+});
+onBeforeUnmount(() => {
+  clearTimeout(deadlineTimer);
+  clearInterval(clock);
+  document.removeEventListener("visibilitychange", tick);
 });
 </script>
 <template>
@@ -315,7 +390,7 @@ onMounted(() => {
     </div>
     <OrderProgress :status="states[state] || state" />
     <section>
-      #{{ o.id }}　¥{{ o.amount }}
+      #{{ o.id }}<template v-if="o.amount != null">　¥{{ o.amount }}</template>
       <p>
         {{ readableTime(o.appointmentTime) }} ·
         {{
@@ -336,9 +411,82 @@ onMounted(() => {
         }}<br />呕吐腹泻 · {{ o.health.vomitDiarrhea }}　用药 ·
         {{ o.health.medicationRecord }}
       </p>
+      <p
+        v-if="
+          o.settleStatus != null && ['COMPLETED', 'EVALUATED'].includes(state)
+        "
+      >
+        结算状态 · {{ o.settleStatus === 1 ? "已结算" : "待结算" }}
+      </p>
+      <p v-if="o.originalOrderId">由订单 #{{ o.originalOrderId }} 重新派发</p>
+      <p v-if="o.replacementOrderId">
+        已重新派单 · 新订单 #{{ o.replacementOrderId }}
+      </p>
       <p v-if="o.trustScore != null">服务报告可信度 · {{ o.trustScore }}</p>
     </section>
-    <template v-if="waitForSync">
+    <section v-if="o.handover && state !== '交接差异'">
+      <h3>交接核验</h3>
+      <p>
+        {{ difference ? "已确认差异 · " + difference : "健康状况与快照一致" }}
+      </p>
+      <el-image
+        v-if="checkPhoto"
+        style="height: 100px; width: 140px; border-radius: 12px"
+        :src="checkPhoto"
+        alt="核验照片"
+        :preview-src-list="[checkPhoto]"
+        preview-teleported
+        fit="cover"
+      />
+    </section>
+    <section v-if="me.role === 'ADMIN' && o.credentialViews?.length">
+      <h3>入户凭证查看记录</h3>
+      <p v-for="(v, i) in o.credentialViews" :key="i">
+        {{ readableTime(v.viewedAt) }} · 宠托师 #{{ v.sitterId }}
+      </p>
+    </section>
+    <section v-if="o.events?.length">
+      <h3>异常与异议</h3>
+      <p v-for="(event, i) in o.events" :key="i">
+        {{ event.level }} · {{ event.description }} ·
+        {{
+          event.handleResult ||
+          (event.status === "PROCESSING" ? "客服已介入" : "等待平台处理")
+        }}
+      </p>
+    </section>
+    <section v-if="o.applications?.length">
+      <h3>取消与退单</h3>
+      <p v-for="(a, i) in o.applications" :key="i">
+        {{ a.applyRole === "PET_OWNER" ? "宠主取消" : "宠托师退单" }} ·
+        {{ a.reason }} ·
+        {{
+          { PENDING: "等待审核", APPROVED: "通过", REJECTED: "驳回" }[a.status]
+        }}
+        {{ a.auditRemark }}
+      </p>
+    </section>
+    <el-alert
+      v-if="o.cancelPending"
+      title="取消或退单正在审核，请等待审核结果"
+      :closable="false"
+      type="warning"
+    />
+    <button
+      v-if="
+        !waitForSync &&
+        (state === '交接差异' ||
+          state === '报告异议' ||
+          state === 'L2_WAITING_CS' ||
+          state === 'L3_SUSPENDED' ||
+          state === 'L2_PROCESSING' ||
+          state === 'L3_PROCESSING' ||
+          o.cancelPending)
+      "
+      @click="execute(() => refresh(o.id, null))"
+    >
+      更新进度</button
+    ><template v-if="waitForSync">
       <el-alert
         v-if="error"
         type="warning"
@@ -355,23 +503,37 @@ onMounted(() => {
       <template v-if="state === 'PENDING_ACCEPT'">
         <OrderWait :order="o" detail />
         <template v-if="me.role === 'ADMIN'">
-          <template v-if="extra.assign">
-            <label
-              >认证宠托师编号<el-input
-                v-model.trim="assignId"
-                inputmode="numeric"
-                placeholder="输入宠托师编号"
-            /></label>
-            <button class="primary" @click="assignOrder">客服派单</button>
+          <template v-if="dispatchOpen">
+            <el-select
+              v-model="assignId"
+              placeholder="选择已审核的宠托师"
+              filterable
+              no-data-text="暂时没有已审核的宠托师"
+            >
+              <el-option
+                v-for="c in candidates"
+                :value="c.id"
+                :label="c.username + ' #' + c.id"
+                :key="c.id"
+              />
+            </el-select>
+            <button class="primary" :disabled="!assignId" @click="assignOrder">
+              客服派单
+            </button>
           </template>
-          <p v-else class="photo-note">
-            当前平台尚未接入客服派单，请关注接单进度。
-          </p>
+          <p v-else class="photo-note">超时未接单后可由客服派单。</p>
         </template>
         <template v-if="me.role === 'SITTER' && !verifiedUser(me)">
-          <p>完成实名认证后即可接单。</p>
+          <p>完成实名并通过资质审核后即可接单。</p>
           <button class="primary" @click="emit('verify')">前往实名认证</button>
         </template>
+        <p v-else-if="me.role === 'SITTER' && !qualified">
+          {{
+            me.auditStatus === 2
+              ? "资质审核未通过，请联系平台。"
+              : "资质待审核，通过后即可接单。"
+          }}
+        </p>
         <button
           v-else-if="me.role === 'SITTER'"
           class="primary"
@@ -389,6 +551,7 @@ onMounted(() => {
           class="handover-preview"
           style="height: 142px; border-radius: 12px"
           alt="交接核验照片"
+          aria-label="交接核验照片"
           :src="checkPhoto"
           :preview-src-list="[checkPhoto]"
           preview-teleported
@@ -396,7 +559,7 @@ onMounted(() => {
         />
         <template v-if="owner">
           <button
-            v-if="extra.confirmDifference && difference"
+            v-if="extra.confirmDifference && difference && !o.cancelPending"
             class="primary"
             @click="confirmDifference"
           >
@@ -408,8 +571,14 @@ onMounted(() => {
         </template>
       </section>
       <CredentialPanel
+        :now="now"
+        :before-start="before"
+        :status="o.credentialStatus"
+        :from="o.credentialFrom"
+        :until="o.credentialUntil"
         v-if="
           extra.credential &&
+          !o.cancelPending &&
           sitter &&
           verifiedUser(me) &&
           o.accessMethod === 'PASSWORD' &&
@@ -426,7 +595,7 @@ onMounted(() => {
         :id="o.id"
         @expired="emit('expired')"
       />
-      <template v-if="sitter && before">
+      <template v-if="sitter && before && !o.cancelPending">
         <template v-if="['ACCEPTED', 'PENDING_HANDOVER'].includes(state)">
           <h3>交接核验</h3>
           <p class="photo-note">
@@ -440,14 +609,10 @@ onMounted(() => {
             ><el-radio value="SAME">一致</el-radio
             ><el-radio value="DIFFERENT">存在差异</el-radio></el-radio-group
           >
-          <el-alert
-            v-if="check.checkResult === 'DIFFERENT' && !extra.confirmDifference"
-            type="warning"
-            :closable="false"
-            title="暂不支持在线确认差异，请暂停服务并联系宠主和平台。"
-          />
+
           <el-input
             v-if="check.checkResult !== 'SAME' && extra.confirmDifference"
+            maxlength="500"
             v-model="check.diffDescription"
             placeholder="差异说明"
           />
@@ -471,29 +636,28 @@ onMounted(() => {
           >
             移除核验照片
           </button>
-          <el-input
-            v-else
-            v-model.trim="check.photoUrl"
-            placeholder="或填写核验照片链接"
-          />
+
           <button
             class="primary"
             :disabled="
               uploading ||
-              (check.checkResult === 'DIFFERENT' && !extra.confirmDifference)
+              (check.checkResult === 'DIFFERENT' &&
+                !check.diffDescription.trim()) ||
+              o.cancelPending
             "
             @click="handover"
           >
             提交核验
           </button></template
         >
-        <button
-          v-else
-          class="primary"
-          @click="submit(() => api.start(o.id, me.id), '服务已开始')"
-        >
-          开始服务
-        </button>
+        <template v-else>
+          <p class="window-warning" v-if="startWarning" role="status">
+            {{ startWarning }}
+          </p>
+          <button class="primary" :disabled="busy" @click="startVisit">
+            开始服务
+          </button>
+        </template>
       </template>
       <template
         v-if="
@@ -502,6 +666,7 @@ onMounted(() => {
             'COMPLETED',
             'EVALUATED',
             'REPORT_CONFIRMED',
+            '报告异议',
           ].includes(state)
         "
       >
@@ -515,7 +680,11 @@ onMounted(() => {
           :focus-report="focusReport"
         />
         <template v-if="owner && state === 'REPORT_PENDING' && report"
-          ><el-input v-model="remark" placeholder="确认备注或异议说明" />
+          ><el-input
+            maxlength="500"
+            v-model="remark"
+            placeholder="确认备注或异议说明"
+          />
           <div class="row">
             <button @click="confirm(false)">提出异议</button
             ><button class="primary" @click="confirm(true)">
@@ -550,10 +719,9 @@ onMounted(() => {
             "
             :photos="countedPhotos || 0"
             :reading="uploading" />
-          <label
-            >服务时长（分钟）
-            <el-input-number v-model="record.duration" :min="1" :precision="0"
-          /></label>
+          <VisitTimer
+            v-if="state === 'IN_SERVICE'"
+            :seconds="o.activeSeconds" />
           <PhotoPicker
             multiple
             :count="photos.length"
@@ -594,9 +762,7 @@ onMounted(() => {
                   : "结束服务时将上传所选照片。"
             }}
           </p>
-          <p v-else class="photo-note">
-            所选照片仅在本页预览，提交时记录照片数量。
-          </p>
+          <p v-else class="photo-note">服务照片随订单保存。</p>
           <label v-if="state === 'REPORT_PENDING' && !photos.length"
             >原服务照片数量
             <el-input-number
@@ -612,10 +778,15 @@ onMounted(() => {
           </div>
           <el-input
             type="textarea"
+            maxlength="500"
             v-model="record.remark"
             placeholder="服务备注"
         /></template>
-        <button class="primary" :disabled="uploading || busy" @click="finish">
+        <button
+          class="primary"
+          :disabled="uploading || busy || o.cancelPending"
+          @click="finish"
+        >
           {{ state === "IN_SERVICE" ? "结束服务并生成报告" : "重新生成报告" }}
         </button>
         <template v-if="state === 'IN_SERVICE'">
@@ -625,7 +796,11 @@ onMounted(() => {
               >L{{ n }} {{ ["轻微", "中等", "严重"][n - 1] }}</el-radio
             ></el-radio-group
           >
-          <el-input v-model="desc" placeholder="异常描述" /><button
+          <el-input
+            maxlength="500"
+            v-model="desc"
+            placeholder="异常描述"
+          /><button
             @click="
               desc.trim()
                 ? submit(
@@ -646,10 +821,25 @@ onMounted(() => {
       <template
         v-if="
           (owner || sitter) &&
-          ['ACCEPTED', 'L2_WAITING_CS', 'L3_SUSPENDED'].includes(state)
+          !o.cancelPending &&
+          [
+            'ACCEPTED',
+            'PENDING_HANDOVER',
+            '交接差异',
+            'ACCESS_ACTIVE',
+            'IN_SERVICE',
+            'L2_WAITING_CS',
+            'L3_SUSPENDED',
+            'L2_PROCESSING',
+            'L3_PROCESSING',
+          ].includes(state)
         "
       >
-        <el-input v-model="reason" placeholder="取消或退单原因" />
+        <el-input
+          maxlength="500"
+          v-model="reason"
+          placeholder="取消或退单原因"
+        />
         <button
           @click="
             reason.trim()
@@ -676,7 +866,11 @@ onMounted(() => {
         服务态度<el-rate v-model="review.attitudeScore" />任务完成度<el-rate
           v-model="review.completionScore"
         />
-        <el-input v-model="review.content" placeholder="写下服务体验" />
+        <el-input
+          maxlength="500"
+          v-model="review.content"
+          placeholder="写下服务体验"
+        />
         <button
           class="primary"
           @click="

@@ -12,4 +12,5 @@ public class PetDTO {
     private Integer isAggressive;
     private String medicationNote;
     private String allergyNote;
+    private Long id;
 }

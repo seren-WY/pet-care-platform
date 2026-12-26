@@ -1,13 +1,15 @@
 package com.petcare.service.impl;
 
 import com.petcare.common.BizException;
-import com.petcare.common.OrderStateMachine;
+import com.petcare.config.CurrentUser;
+import com.petcare.service.OrderWorkflow;
+
+import static com.petcare.common.Rules.*;
 import com.petcare.dto.EvaluationDTO;
 import com.petcare.entity.Evaluation;
 import com.petcare.entity.ServiceOrder;
 import com.petcare.enums.OrderStatus;
 import com.petcare.mapper.EvaluationMapper;
-import com.petcare.mapper.ServiceOrderMapper;
 import com.petcare.service.EvaluationService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,19 +18,23 @@ import org.springframework.transaction.annotation.Transactional;
 public class EvaluationServiceImpl implements EvaluationService {
 
     private final EvaluationMapper evaluationMapper;
-    private final ServiceOrderMapper orderMapper;
+    private final OrderWorkflow workflow;
 
     public EvaluationServiceImpl(EvaluationMapper evaluationMapper,
-                                 ServiceOrderMapper orderMapper) {
+                                 OrderWorkflow workflow) {
         this.evaluationMapper = evaluationMapper;
-        this.orderMapper = orderMapper;
+        this.workflow = workflow;
     }
 
     @Override
     @Transactional
     public Evaluation evaluate(EvaluationDTO dto) {
-        ServiceOrder order = orderMapper.selectById(dto.getOrderId());
-        if (order == null) throw new BizException("订单不存在");
+        ServiceOrder order = workflow.lock(dto.getOrderId());
+        CurrentUser.owner(order);
+        CurrentUser.self(dto.getOwnerId());
+        require(order.getSitterId().equals(dto.getSitterId()), "宠托师不匹配");
+        dto.setContent(text(dto.getContent(),500,"评价内容"));
+        require(dto.getAttitudeScore()!=null && dto.getCompletionScore()!=null,"请完成两项评分");
         if (!OrderStatus.COMPLETED.name().equals(order.getStatus())) {
             throw new BizException("只有已完成订单可评价");
         }
@@ -46,8 +52,7 @@ public class EvaluationServiceImpl implements EvaluationService {
         e.setCompletionScore(dto.getCompletionScore());
         evaluationMapper.insert(e);
 
-        OrderStateMachine.transition(order, OrderStatus.EVALUATED);
-        orderMapper.updateById(order);
+        workflow.move(order, OrderStatus.EVALUATED);
         return e;
     }
 }

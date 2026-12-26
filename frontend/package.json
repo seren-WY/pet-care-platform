@@ -7,9 +7,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test tests/api.test.js tests/experience.test.js",
-    "test:browser": "node --test tests/browser.test.js",
-    "dev:api": "vite --open /?mode=api",
-    "offline": "node offline.mjs"
+    "test:browser": "node --test tests/browser.test.js"
   },
   "dependencies": {
     "@vitejs/plugin-vue": "^6.1.2",

@@ -35,7 +35,7 @@ public class AdminController {
 
     @PostMapping("/cancel-applies/{id}/audit")
     public Result<Void> auditCancel(@PathVariable Long id, @RequestBody AuditDTO dto) {
-        adminService.auditCancel(id, dto.getPass(), dto.getRemark());
+        adminService.auditCancel(id, dto.getPass(), dto.getRemark(), dto.isReassign());
         return Result.success();
     }
 
