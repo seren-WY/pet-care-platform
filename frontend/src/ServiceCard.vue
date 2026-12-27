@@ -1,4 +1,5 @@
 <script setup>
+import { bookingAmounts } from "./serviceView";
 import { ArrowRight } from "lucide-vue-next";
 import feeding from "./images/feeding.webp";
 import walking from "./images/walking.webp";
@@ -18,10 +19,7 @@ defineProps({ service: Object, walk: Boolean, draft: Boolean });
       >
     </p>
     <div class="price">
-      <template v-if="service.price != null"
-        >¥<b>{{ service.price }}</b></template
-      >
-      <template v-else>自定金额</template>
+      ¥<b>{{ bookingAmounts[0] }}–{{ bookingAmounts.at(-1) }}</b>
       <span>/ 次</span>
     </div>
     <strong

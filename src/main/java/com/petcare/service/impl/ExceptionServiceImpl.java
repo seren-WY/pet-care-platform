@@ -36,9 +36,13 @@ public class ExceptionServiceImpl implements ExceptionService {
         e.setLevel(dto.getLevel());
         e.setStatus("OPEN");
         switch (e.getLevel()) {
-            case "L2" -> workflow.move(order,L2_WAITING_CS);
+            case "L2" -> {
+                workflow.move(order,L2_WAITING_CS);
+                workflow.notifyAdmins(order,"L2","宠托师上报了中等异常");
+            }
             case "L3" -> {
                 workflow.move(order,L3_SUSPENDED);
+                workflow.notifyAdmins(order,"L3","发生紧急异常，服务已暂停");
                 workflow.notifyOwner(order,"L3","发生紧急异常，服务已暂停");
             }
             default -> {

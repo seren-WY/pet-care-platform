@@ -24,6 +24,7 @@ public class PetServiceImpl implements PetService {
         p.setOwnerId(dto.getOwnerId());
         p.setName(dto.getName());
         p.setType(dto.getType());
+        p.setCustomType(dto.getCustomType());
         p.setAge(dto.getAge());
         p.setIsTimid(dto.getIsTimid());
         p.setIsAggressive(dto.getIsAggressive());

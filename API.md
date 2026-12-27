@@ -12,9 +12,9 @@
 | POST | /auth/login | 公开 | username、password。返回用户资料、role 和 token，支持预置 ADMIN 账号 |
 | GET | /auth/me | 本人 | 返回实名、审核、标签等资料 |
 | POST | /auth/real-name/{userId} | 本人 | 按项目约定确认实名状态 |
-| POST | /auth/tags | 宠托师 | 标签名称字符串数组 |
+| POST | /auth/tags | 宠托师 | 预设或自定义标签的字符串数组，每项 1 至 20 字，去重后最多 10 项，空数组清空 |
 | POST | /auth/logout | 本人 | 注销当前登录 |
-| POST | /pet | 宠主 | ownerId、name、type、age、isTimid、isAggressive、medicationNote、allergyNote |
+| POST | /pet | 宠主 | ownerId、name、type（CAT、DOG 或 OTHER）、customType（OTHER 必填，最多 20 字）、age、isTimid、isAggressive、medicationNote（喂养要求）、allergyNote（备注） |
 | GET | /pet/list | 宠主 | 查询 ownerId |
 | POST | /pet/edit | 宠主 | 宠物 id 及新建档案的字段 |
 | POST | /pet/remove | 宠主 | id、ownerId。已关联订单的档案保留 |
@@ -25,13 +25,13 @@
 
 | 方法 | 路径 | 调用方 | 参数或返回值 |
 | --- | --- | --- | --- |
-| POST | /order | 宠主 | ownerId、serviceTypeId、petId、appointmentTime、accessMethod（KEY 或 PASSWORD）、amount、mentalState、skinWound、vomitDiarrhea、medicationRecord |
+| POST | /order | 宠主 | ownerId、serviceTypeId、petId、appointmentTime、accessMethod（KEY 或 PASSWORD）、amount（30、40、50、60、70、80 元中选一）、mentalState、skinWound、vomitDiarrhea、medicationRecord |
 | GET | /order/{id} | 订单相关方 | 返回 serverTime，根据权限返回交接、健康快照、异常、审核及重派关联。大厅展示简要信息 |
 | GET | /order/list | 宠托师、管理员 | 宠托师可见待接及本人订单，管理员可见全部 |
 | GET | /order/owner/{ownerId} | 宠主 | 我的订单 |
 | POST | /order/{id}/accept | 宠托师 | 查询 sitterId。需实名且资质审核通过 |
 | POST | /order/{id}/cancel-free | 宠主 | 仅 PENDING_ACCEPT 可直接取消 |
-| POST | /admin/assign | 管理员 | orderId、sitterId。普通订单到 acceptDeadline 后可派单，重派单可直接派给其他符合条件的宠托师 |
+| POST | /admin/assign | 管理员 | orderId、sitterId。普通订单下单后默认 30 分钟到 acceptDeadline 后可派单，重派单可直接派给其他符合条件的宠托师 |
 | POST | /handover/check | 接单人 | orderId、sitterId、checkResult（SAME 或 DIFFERENT）、photoUrl（图片数据 URL）、diffDescription（差异必填） |
 | POST | /handover/confirm | 宠主 | orderId、ownerId、confirm=true。差异确认后才能继续 |
 | POST | /credential/view | 接单人 | orderId。返回 code、validFrom、validUntil、serverTime，每次成功查看留痕 |
@@ -73,5 +73,6 @@ checklistJson 为布尔值对象序列化后的字符串。喂养项目为 feed�
 | POST | /admin/users/{id}/audit | 管理员 | 查询 auditStatus（0 待审核、1 通过、2 驳回） |
 | GET | /stats/overview | 管理员 | 订单趋势、履约评分分布、异常分布、L3 首次响应时长等 |
 
-- L1 记录并继续服务。L2、L3 的处理流程为 OPEN → PROCESSING → CLOSED。旧客户端直接提交处理结果时会同时记录首次介入。看板的 avgL3ResponseTime 取上报到首次介入的平均分钟数，包含已介入未办结事件，历史缺失首次介入时间的记录不参与计算。
+- L1 只记录。上报 L2 时，每个 ADMIN 账号收到一条站内通知。上报 L3 时，订单宠主和每个 ADMIN 账号各收到一条。通知与异常记录在同一事务内写入，未读列表和已读状态按收件人独立维护。
+- L2、L3 的处理流程为 OPEN → PROCESSING → CLOSED。旧客户端直接提交处理结果时会同时记录首次介入。看板的 avgL3ResponseTime 取上报到首次介入的平均分钟数，包含已介入未办结事件，历史缺失首次介入时间的记录不参与计算。
 - 审核仅在通过宠托师退单时可设 reassign=true，默认关闭。L3 处置选择 REASSIGN 也会生成新单。原单关闭并保留证据，新单沿用健康快照和服务条件，原预约时间已过时以重派时间为准。密码重新生成。原单的 replacementOrderId 和新单的 originalOrderId 可相互追溯。管理员详情中的 previousSitterId 用于排除上一位接单人。

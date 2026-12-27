@@ -62,6 +62,13 @@ export function checkInWindow(appointment, now) {
   return null;
 }
 
+export const bookingAmounts = [30, 40, 50, 60, 70, 80];
+
+export function petKind(pet) {
+  if (pet.type === "OTHER") return pet.customType || "其他";
+  return pet.type === "DOG" || pet.kind === "狗狗" ? "狗狗" : "猫咪";
+}
+
 export function waitingInfo(o, now, limitMinutes) {
   const since = dateMillis(
     o.pendingSince ?? o.createTime ?? o.createdAt ?? o.created ?? o.orderTime,
@@ -86,7 +93,8 @@ export function waitingInfo(o, now, limitMinutes) {
         ]
           .filter(Boolean)
           .join(" ");
-  return { overdue, deadline, waiting, label: overdue ? "接单超时" : waiting };
+  const minutes = Math.round((deadline - since) / minute);
+  return { overdue, deadline, waiting, minutes, label: overdue ? "接单超时" : waiting };
 }
 export function verifiedUser(user) {
   return [true, 1, "1"].includes(user?.realNameStatus);

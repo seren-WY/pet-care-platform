@@ -429,6 +429,9 @@ button.item:hover:before {
   background: #e7dcc8 url("./images/together.webp") 85% 54%/700% auto;
   transition: transform 0.4s var(--smooth);
 }
+.avatar.other {
+  background: #e6eee3 url("./images/paw.svg") center / 52% no-repeat;
+}
 .avatar.dog {
   background-position: 69% 18%;
   background-size: 535% auto;

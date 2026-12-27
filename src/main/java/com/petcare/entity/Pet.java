@@ -12,6 +12,7 @@ public class Pet {
     private Long ownerId;
     private String name;
     private String type;
+    private String customType;
     private Integer age;
     private Integer isTimid;
     private Integer isAggressive;

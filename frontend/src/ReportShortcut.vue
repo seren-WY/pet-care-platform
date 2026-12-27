@@ -8,7 +8,7 @@ defineEmits(["open"]);
     <i
       v-if="pet"
       class="avatar"
-      :class="{ dog: pet.kind === '狗狗' || pet.type === 'DOG' }"
+      :class="{ dog: pet.kind === '狗狗' || pet.type === 'DOG', other: pet.type === 'OTHER' }"
       :style="
         pet.pic ? { background: 'url(' + pet.pic + ') center/cover' } : null
       "

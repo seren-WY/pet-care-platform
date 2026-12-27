@@ -1,4 +1,7 @@
 <script setup>
+import { ElTag } from "element-plus";
+import "element-plus/es/components/tag/style/css";
+import { petKind, bookingAmounts } from "./serviceView";
 import {
   ref,
   computed,
@@ -155,9 +158,28 @@ const pendingUsers = computed(() =>
     (user) => user.auditStatus === 0 && user.realNameStatus === 1,
   ),
 );
+const tagInput = ref("");
+const customTags = computed(() =>
+  (me.value?.tags || []).filter((t) => !tagOptions.includes(t)),
+);
+function addTag() {
+  const name = tagInput.value.trim();
+  if (!name) return true;
+  const tags = me.value.tags || [];
+  if (!tags.some((tag) => tag.toLowerCase() === name.toLowerCase())) {
+    if (tags.length >= 10) {
+      msg.warning("最多选择 10 个擅长标签");
+      return false;
+    }
+    me.value.tags = [...tags, name];
+  }
+  tagInput.value = "";
+  return true;
+}
 function saveTags() {
   run(async () => {
-    await api.tags(me.value.tags);
+    if (!addTag()) return;
+    await api.tags(me.value.tags || []);
     msg.success("擅长标签已保存");
   });
 }
@@ -262,6 +284,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", checkUpdates);
 });
 function logout(explicit = true) {
+  tagInput.value = "";
   if (explicit && me.value) api.logout().catch(() => {});
   users.value = [];
   urgentEvents.value = [];
@@ -436,13 +459,15 @@ function edit(p, service = null) {
     age: 1,
     isTimid: 0,
     isAggressive: 0,
-    medicationNote: "无",
-    allergyNote: "无",
+    customType: "",
+    medicationNote: "",
+    allergyNote: "",
   };
   if (p) {
     for (const k of [
       "name",
       "type",
+      "customType",
       "age",
       "isTimid",
       "isAggressive",
@@ -478,7 +503,7 @@ function book(s) {
       ownerId: me.value.id,
       serviceTypeId: s.id,
       petId: pets.value.find((p) => !s.walk || p.type === "DOG")?.id,
-      amount: s.price == null ? undefined : Number(s.price),
+      amount: undefined,
       accessMethod: "PASSWORD",
       mentalState: "正常",
       skinWound: "无",
@@ -486,8 +511,8 @@ function book(s) {
       medicationRecord: "无",
     },
     pets.value.filter((p) => !s.walk || p.type === "DOG"),
-    s.price != null,
   );
+  if (!bookingAmounts.includes(form.value.amount)) form.value.amount = undefined;
   modal.value = "填写预约";
 }
 function resetDraft() {
@@ -532,6 +557,9 @@ function save() {
       case "添加宠物":
         if (!b.name?.trim() || !b.age)
           return msg.warning("请填写宠物名字和年龄");
+        if (b.type === "OTHER" && !b.customType?.trim())
+          return msg.warning("请填写宠物种类");
+        b.customType = b.type === "OTHER" ? b.customType.trim() : "";
         if (modal.value === "修改宠物") {
           if (!extra.editPet || !pet.value?.id) return;
           await extra.editPet({ ...b, id: pet.value.id, ownerId: u.id });
@@ -544,7 +572,7 @@ function save() {
           !b.appointmentTime ||
           Number.isNaN(new Date(b.appointmentTime).getTime()) ||
           new Date(b.appointmentTime) <= new Date() ||
-          !(b.amount >= 0) ||
+          !bookingAmounts.includes(b.amount) ||
           Object.keys(health).some((k) => !String(b[k] ?? "").trim())
         )
           return msg.warning("请检查服务、宠物、金额、预约时间和健康状况");
@@ -555,6 +583,7 @@ function save() {
       case "处理异常":
         if (!b.remark?.trim()) return msg.warning("请填写处理结果");
         await api.handle(s.id ?? s.exceptionId, b.remark, b.action);
+        inbox.value?.refresh();
         break;
       case "审核申请":
         if (!b.remark?.trim()) return msg.warning("请填写审核意见");
@@ -744,8 +773,9 @@ function realName() {
       </form>
       <template v-else>
         <OrderNotices
-          v-if="me.role === 'PET_OWNER'"
+          v-if="me.role === 'PET_OWNER' || me.role === 'ADMIN'"
           :key="me.id"
+          :admin="me.role === 'ADMIN'"
           ref="inbox"
           @open="open"
           @expired="logout(false)"
@@ -846,11 +876,11 @@ function realName() {
                 class="item"
                 @click="edit(p)"
               >
-                <i class="avatar" :class="{ dog: p.type === 'DOG' }" />
+                <i class="avatar" :class="{ dog: p.type === 'DOG', other: p.type === 'OTHER' }" />
                 <div>
                   <b>{{ p.name }}</b>
                   <p>
-                    {{ p.type === "DOG" ? "狗狗" : "猫咪" }} · {{ p.age }} 岁
+                    {{ petKind(p) }} · {{ p.age }} 岁
                   </p>
                 </div>
                 <ChevronRight /></button
@@ -956,12 +986,23 @@ function realName() {
               }}
             </p>
             <p>历史平均可信度 · {{ me.avgScore ?? "暂无评分" }}</p>
-            <el-checkbox-group v-model="me.tags" :disabled="!verifiedUser(me)">
+            <el-checkbox-group v-model="me.tags" :max="10" :disabled="!verifiedUser(me) || busy">
               <el-checkbox v-for="t in tagOptions" :key="t" :value="t">{{
                 t
               }}</el-checkbox>
             </el-checkbox-group>
-            <button :disabled="!verifiedUser(me)" @click="saveTags">
+            <div v-if="customTags.length" class="custom-tags">
+              <el-tag v-for="tag in customTags" :key="tag" :closable="!busy" disable-transitions
+                @close="me.tags = me.tags.filter((x) => x !== tag)">{{ tag }}</el-tag>
+            </div>
+            <div class="tag-editor">
+              <el-input v-model="tagInput" maxlength="20" clearable
+                :disabled="!verifiedUser(me) || busy"
+                aria-label="自定义擅长标签" placeholder="自定义标签，如兔子照护"
+                @keydown.enter.prevent="!$event.isComposing && addTag()" />
+              <button :disabled="!tagInput.trim() || busy" @click="addTag">添加</button>
+            </div>
+            <button class="primary" :disabled="!verifiedUser(me) || busy" @click="saveTags">
               保存标签
             </button></template
           >
@@ -1053,8 +1094,10 @@ function realName() {
             v-model="form.name"
             placeholder="宠物名字" /><el-radio-group v-model="form.type"
             ><el-radio value="CAT">猫咪</el-radio
-            ><el-radio value="DOG">狗狗</el-radio></el-radio-group
-          >
+            ><el-radio value="DOG">狗狗</el-radio
+            ><el-radio value="OTHER">其他</el-radio></el-radio-group>
+          <el-input v-if="form.type === 'OTHER'" v-model="form.customType"
+            maxlength="20" aria-label="宠物种类" placeholder="请填写宠物种类，如垂耳兔" />
           <div>
             年龄
             <el-input-number v-model="form.age" :min="1" :precision="0" /> 岁
@@ -1069,22 +1112,21 @@ function realName() {
               >具有攻击性</el-checkbox
             >
           </div>
-          喂药要求<el-input
-            maxlength="255"
-            v-model="form.medicationNote" />过敏备注<el-input
-            maxlength="255"
-            v-model="form.allergyNote"
-        /></template>
+          <label>喂养要求<el-input v-model="form.medicationNote" maxlength="255"
+            placeholder="选填，如早晚各喂一次" /></label>
+          <label>备注<el-input v-model="form.allergyNote" maxlength="255"
+            placeholder="选填，如过敏情况或其他注意事项" /></label>
+        </template>
         <template v-if="modal === '宠物档案'"
           ><h3>
-            {{ pet.name }} · {{ pet.type === "DOG" ? "狗狗" : "猫咪" }} ·
+            {{ pet.name }} · {{ petKind(pet) }} ·
             {{ pet.age }} 岁
           </h3>
           {{ pet.isTimid ? "胆小" : "" }}
           {{ pet.isAggressive ? "有攻击性" : "" }}
           <p>
-            喂药要求 · {{ pet.medicationNote }}<br />过敏备注 ·
-            {{ pet.allergyNote }}
+            喂养要求 · {{ pet.medicationNote || "未填写" }}<br />备注 ·
+            {{ pet.allergyNote || "未填写" }}
           </p>
           <button
             v-if="extra.editPet"
@@ -1103,13 +1145,13 @@ function realName() {
               >· 至少 {{ selected.minDuration }} 分钟</small
             >
           </h3>
-          <label
-            >金额　<el-input-number
-              v-model="form.amount"
-              :min="0"
-              :precision="2"
-              :disabled="selected.price != null"
-          /></label>
+          <fieldset class="price-options">
+            <legend>预约金额</legend>
+            <label v-for="amount in bookingAmounts" :key="amount">
+              <input type="radio" v-model="form.amount" :value="amount" name="booking-amount" />
+              <span>{{ amount }} 元</span>
+            </label>
+          </fieldset>
           <PetPicker v-model="form.petId" :pets="pets" :walk="selected.walk" />
           <el-date-picker
             v-model="form.appointmentTime"
@@ -1274,6 +1316,79 @@ function realName() {
   </div>
 </template>
 <style>
+.price-options {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 7px;
+}
+.price-options legend {
+  margin-bottom: 9px;
+  padding: 0;
+}
+.price-options label {
+  cursor: pointer;
+  position: relative;
+}
+.price-options input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+}
+.price-options span {
+  display: block;
+  padding: 10px 0;
+  color: var(--green);
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  transition: background .2s, color .2s, border-color .2s;
+}
+.price-options label:hover span {
+  border-color: var(--green);
+}
+.price-options input:checked + span {
+  color: white;
+  border-color: var(--green);
+  background: var(--green);
+}
+.price-options input:focus-visible + span {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+@media (max-width: 520px) {
+  .price-options { grid-template-columns: repeat(3, 1fr); }
+}
+.tag-editor, .custom-tags {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.custom-tags { flex-wrap: wrap; }
+.custom-tags .el-tag {
+  background: #edf2e9;
+  color: var(--green);
+  border-color: #d2dfd0;
+  max-width: 100%;
+  height: auto;
+  padding: 7px 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tag-editor button {
+  padding: 10px 18px;
+  flex: none;
+  border-radius: 12px;
+  background: #edf2e9;
+  color: var(--green);
+}
+
 .live .event-alert {
   display: flex;
   align-items: center;

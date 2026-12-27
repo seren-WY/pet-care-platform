@@ -44,7 +44,13 @@ public class OrderWorkflow {
                 order.getOwnerId(),order.getId(),kind,message);
     }
 
-    // 重新派单保留原订单及证据，并重新生成凭证。
+    public void notifyAdmins(ServiceOrder order, String level, String message) {
+        db.update("""
+            INSERT INTO order_notice(user_id,order_id,kind,message)
+            SELECT id,?,?,? FROM `user` WHERE role='ADMIN'
+            """, order.getId(),level,message);
+    }
+
     public Long reissue(ServiceOrder original) {
         db.update("""
             INSERT INTO service_order(owner_id,service_type_id,pet_id,status,appointment_time,access_method,amount,settle_status)

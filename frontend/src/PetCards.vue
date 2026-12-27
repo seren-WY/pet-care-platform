@@ -1,5 +1,6 @@
 <script setup>
-import { ChevronRight, ShieldAlert, HeartPulse } from "lucide-vue-next";
+import { petKind } from "./serviceView";
+import { ChevronRight, NotebookPen, Utensils } from "lucide-vue-next";
 defineProps({ pets: Array });
 defineEmits(["edit"]);
 const dog = (p) => p.kind === "狗狗" || p.type === "DOG";
@@ -24,7 +25,7 @@ function traits(p) {
       <div class="portrait">
         <i
           class="avatar"
-          :class="{ dog: dog(p) }"
+          :class="{ dog: dog(p), other: p.type === 'OTHER' }"
           :style="
             p.pic ? { background: 'url(' + p.pic + ') center/cover' } : {}
           "
@@ -34,7 +35,7 @@ function traits(p) {
           <p>
             {{
               [
-                p.breed || (dog(p) ? "狗狗" : "猫咪"),
+                p.breed || petKind(p),
                 p.sex,
                 p.age != null ? p.age + " 岁" : "",
               ]
@@ -51,11 +52,11 @@ function traits(p) {
           >{{ p.habit }}
         </div>
         <p>
-          <HeartPulse :size="16" /><span>喂药要求</span
+          <Utensils :size="16" /><span>喂养要求</span
           >{{ p.med || p.medicationNote || "未填写" }}
         </p>
         <p>
-          <ShieldAlert :size="16" /><span>过敏备注</span
+          <NotebookPen :size="16" /><span>备注</span
           >{{ p.allergy || p.allergyNote || "未填写" }}
         </p>
       </div>

@@ -1,4 +1,5 @@
 <script setup>
+import { petKind } from "./serviceView";
 import VisitTimer from "./VisitTimer.vue";
 import PhotoPicker from "./PhotoPicker.vue";
 import OrderProgress from "./OrderProgress.vue";
@@ -402,9 +403,9 @@ onBeforeUnmount(() => {
         }}
       </p>
       <p v-if="o.pet">
-        {{ o.pet.isTimid ? "胆小 " : ""
-        }}{{ o.pet.isAggressive ? "有攻击性 " : "" }} 喂药 ·
-        {{ o.pet.medicationNote }}　过敏 · {{ o.pet.allergyNote }}
+        {{ petKind(o.pet) }}{{ o.pet.isTimid ? " · 胆小" : "" }}{{ o.pet.isAggressive ? " · 有攻击性" : "" }}
+        <br />喂养要求 · {{ o.pet.medicationNote || "未填写" }}
+        <br />备注 · {{ o.pet.allergyNote || "未填写" }}
       </p>
       <p v-if="o.health?.mentalState">
         精神 · {{ o.health.mentalState }}　外伤 · {{ o.health.skinWound
@@ -521,7 +522,6 @@ onBeforeUnmount(() => {
               客服派单
             </button>
           </template>
-          <p v-else class="photo-note">超时未接单后可由客服派单。</p>
         </template>
         <template v-if="me.role === 'SITTER' && !verifiedUser(me)">
           <p>完成实名并通过资质审核后即可接单。</p>

@@ -298,6 +298,7 @@ test("接口版 · 标签保存失败保留选择，重登后读取账号标签"
   await signIn(p, "宠托师");
   await text(p, "个人中心").click();
   await text(p, "擅长猫咪").click();
+  await p.getByLabel("自定义擅长标签").fill("兔子照护");
   await text(p, "保存标签").click();
   await text(p, "标签保存失败").waitFor();
   assert.deepEqual(tags, []);
@@ -307,6 +308,15 @@ test("接口版 · 标签保存失败保留选择，重登后读取账号标签"
   await signIn(p, "宠托师");
   await text(p, "个人中心").click();
   assert.ok(await p.getByRole("checkbox", { name: "擅长猫咪" }).isChecked());
+  await text(p, "兔子照护").waitFor();
+  assert.deepEqual(tags, ["擅长猫咪", "兔子照护"]);
+  await p.getByLabel("自定义擅长标签").fill(" 兔子照护 ");
+  await text(p, "添加").click();
+  assert.equal(await p.locator(".custom-tags .el-tag").count(), 1);
+  await p.locator(".custom-tags .el-tag__close").click();
+  await text(p, "保存标签").click();
+  await p.waitForTimeout(200);
+  assert.deepEqual(tags, ["擅长猫咪"]);
 });
 test("接口版 · 未实名时引导认证，实名且资质通过才能接单", async (t) => {
   const calls = [];
@@ -509,6 +519,47 @@ test("宠主打开通知时，详情读取成功才标记已读", async (t) => {
   assert.equal(seen, 1);
   assert.equal(await p.locator(".order-notices.urgent").count(), 0);
   assert.match(await p.locator(".detail").innerText(), /紧急处理中/);
+});
+test("管理端按级别展示未读异常，读取失败保留通知，打开成功只消除对应一条", async (t) => {
+  const notices = [
+    { id: 8, kind: "L3", orderId: 32, message: "发生紧急异常，服务已暂停", urgent: 1 },
+    { id: 9, kind: "L2", orderId: 35, message: "宠托师上报了中等异常", urgent: 0 },
+  ];
+  let attempts = 0;
+  const read = [];
+  const p = await setup(t, (k) => {
+    if (k === "auth/login") return { id: 1, role: "ADMIN" };
+    if (k === "stats/overview") return {};
+    if (k === "notices") return notices.filter((n) => !read.includes(n.id));
+    if (k === "order/32")
+      return ++attempts === 1
+        ? { code: 503, msg: "读取订单失败" }
+        : { id: 32, status: "L3_SUSPENDED", serviceTypeId: 3 };
+    if (k === "order/35") return { id: 35, status: "L2_WAITING_CS", serviceTypeId: 3 };
+    if (k.startsWith("notices/")) {
+      read.push(Number(k.split("/")[1]));
+      return true;
+    }
+    return [];
+  });
+  await p.setViewportSize({ width: 390, height: 844 });
+  await signIn(p, "管理员");
+  const inbox = p.getByLabel("未读异常通知");
+  await inbox.getByText("异常通知 · 2").waitFor();
+  await inbox.getByText("展开全部").click();
+  await inbox.getByText("L2").waitFor();
+  await inbox.getByText("L3").click();
+  await text(p, "读取订单失败").waitFor();
+  assert.deepEqual(read, []);
+  await inbox.getByText("L3").click();
+  await p.locator(".detail").waitFor();
+  await inbox.getByText("异常通知 · 1").waitFor();
+  assert.deepEqual(read, [8]);
+  await close(p);
+  assert.equal(await p.locator(".order-notices.urgent").count(), 0);
+  await inbox.getByText("L2").click();
+  await inbox.waitFor({ state: "detached" });
+  assert.deepEqual(read, [8, 9]);
 });
 test("管理员首次介入单独留痕，审核退单可选择重新派单", async (t) => {
   const event = {

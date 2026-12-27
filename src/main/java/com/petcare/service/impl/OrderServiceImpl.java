@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
 import static com.petcare.common.Rules.*;
@@ -48,8 +49,10 @@ public class OrderServiceImpl implements OrderService {
         require(!type.getName().contains("遛") || "DOG".equals(pet.getType()), "代遛服务请选择狗狗");
         require(dto.getAppointmentTime() != null && dto.getAppointmentTime().isAfter(LocalDateTime.now()), "请选择未来的上门时间");
         require("PASSWORD".equals(dto.getAccessMethod()) || "KEY".equals(dto.getAccessMethod()), "入户方式无效");
-        require(dto.getAmount() != null && dto.getAmount().signum() >= 0 && dto.getAmount().scale() <= 2
-                && dto.getAmount().precision()-dto.getAmount().scale() <= 8, "请检查订单金额");
+        BigDecimal amount = dto.getAmount();
+        require(amount != null && amount.scale() <= 2 && amount.compareTo(BigDecimal.valueOf(30)) >= 0
+                && amount.compareTo(BigDecimal.valueOf(80)) <= 0 && amount.remainder(BigDecimal.TEN).signum() == 0,
+                "请选择 30、40、50、60、70 或 80 元的预约金额");
         ServiceOrder o = new ServiceOrder();
         o.setOwnerId(dto.getOwnerId());
         o.setServiceTypeId(dto.getServiceTypeId());

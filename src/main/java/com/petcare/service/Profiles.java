@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.util.*;
 import static com.petcare.common.Rules.require;
+import static com.petcare.common.Rules.text;
 
 @Service
 @RequiredArgsConstructor
@@ -35,13 +36,28 @@ public class Profiles {
         User user = CurrentUser.get();
         require(Integer.valueOf(1).equals(user.getRealNameStatus()), "请先完成实名认证");
         db.queryForObject("SELECT id FROM `user` WHERE id=? FOR UPDATE", Long.class, user.getId());
+        require(tags != null, "请提交擅长标签");
+        Set<String> names = new LinkedHashSet<>();
+        for (String tag : tags) names.add(text(tag, 20, "擅长标签"));
+        require(names.size() <= 10, "最多选择 10 个擅长标签");
         db.update("DELETE FROM sitter_tag_rel WHERE sitter_id=?", user.getId());
-        for (String tag : new LinkedHashSet<>(tags)) {
-            int added = db.update("""
-                INSERT INTO sitter_tag_rel(sitter_id,tag_id)
-                SELECT ?, MIN(id) FROM sitter_tag WHERE tag_name=? HAVING COUNT(*)>0
-                """, user.getId(), tag);
-            require(added == 1, "请选择有效的擅长标签");
+        if (names.isEmpty()) return;
+        // 旧库标签名没有唯一索引，用首个预设标签串行化词条的查找和创建。
+        db.queryForList("SELECT id FROM sitter_tag ORDER BY id LIMIT 1 FOR UPDATE");
+        Set<Long> ids = new LinkedHashSet<>();
+        for (String name : names) {
+            var matches = db.queryForList("""
+                SELECT id FROM sitter_tag WHERE tag_name=? ORDER BY id LIMIT 1 FOR UPDATE
+                """, Long.class, name);
+            if (matches.isEmpty()) {
+                db.update("INSERT INTO sitter_tag(tag_name) VALUES (?)", name);
+                ids.add(db.queryForObject("SELECT LAST_INSERT_ID()", Long.class));
+            } else {
+                ids.add(matches.get(0));
+            }
+        }
+        for (Long id : ids) {
+            db.update("INSERT INTO sitter_tag_rel(sitter_id,tag_id) VALUES (?,?)", user.getId(), id);
         }
     }
 

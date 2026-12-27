@@ -255,6 +255,8 @@ test("等待时长以最近一次进入接单大厅为准，明确截止时间�
   const t = Date.now(),
     min = 60000;
   assert.equal(waitingInfo({ created: t }, t + 30 * min, 30).overdue, true);
+  assert.equal(waitingInfo({ createTime: t, acceptDeadline: t + 45 * min }, t, 30).minutes, 45);
+  assert.equal(waitingInfo({ createTime: t, acceptDeadline: t }, t, 30).minutes, 0);
   assert.equal(
     waitingInfo({ created: t, pendingSince: t + 29 * min }, t + 30 * min, 30)
       .overdue,

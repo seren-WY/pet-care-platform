@@ -22,11 +22,15 @@ const status = computed(() => waitingInfo(props.order, clock.value, minutes));
     <Clock3 :size="18" />
     <div>
       <b
-        >{{ status.overdue ? "接单超时" : "等待接单"
+        >{{ order.originalOrderId ? "等待重新派单" : status.overdue ? "接单超时" : "等待接单"
         }}{{ status.waiting ? " · " + status.waiting : "" }}</b
       >
-      <p v-if="status.overdue">此订单尚未被接取，可由客服协助派单。</p>
-      <p v-else-if="status.deadline">
+      <p v-if="status.minutes > 0">
+        下单后 {{ status.minutes }} 分钟无人接单即超时，届时可由客服派单。
+      </p>
+      <p v-else-if="order.originalOrderId">重新派发的订单可立即由客服派单。</p>
+      <p v-else-if="status.overdue">此订单可由客服协助派单。</p>
+      <p v-if="status.deadline && status.minutes !== 0">
         接单截止时间
         {{
           new Date(status.deadline).toLocaleString("zh-CN", {

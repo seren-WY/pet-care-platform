@@ -4,6 +4,7 @@ import { Bell, ChevronRight } from "lucide-vue-next";
 import { api, rows } from "./api";
 import { readableTime } from "./experience";
 
+defineProps({ admin: Boolean });
 const emit = defineEmits(["open", "expired"]);
 const list = ref([]),
   expanded = ref(false);
@@ -37,7 +38,7 @@ async function seen(id) {
     revision++;
   }
 }
-defineExpose({ seen });
+defineExpose({ seen, refresh });
 onMounted(() => {
   refresh();
   timer = setInterval(refresh, 15000);
@@ -59,11 +60,11 @@ onBeforeUnmount(() => {
           ? list[0].kind === 'L3'
           : Number(list[0].urgent) === 1,
     }"
-    aria-label="未读订单通知"
+    :aria-label="admin ? '未读异常通知' : '未读订单通知'"
   >
     <div class="notice-top">
       <Bell :size="17" aria-hidden="true" />
-      <b aria-live="polite">订单通知 · {{ list.length }}</b>
+      <b aria-live="polite">{{ admin ? "异常通知" : "订单通知" }} · {{ list.length }}</b>
       <button
         v-if="list.length > 1"
         :aria-expanded="expanded"
@@ -80,8 +81,8 @@ onBeforeUnmount(() => {
         emit('open', { id: item.orderId }, item.kind === 'REPORT', item.id)
       "
     >
-      <span
-        >{{ item.message
+      <span>
+        <strong v-if="admin" class="notice-level">{{ item.kind }}</strong>{{ item.message
         }}<small
           >#{{ item.orderId }} · {{ readableTime(item.createdAt) }}</small
         ></span
@@ -142,6 +143,14 @@ onBeforeUnmount(() => {
 .notice-entry svg,
 .notice-top svg {
   flex: none;
+}
+.notice-level {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 0 7px;
+  border: 1px solid currentColor;
+  border-radius: 7px;
+  font-size: 12px;
 }
 .notice-entry small {
   font-weight: 400;

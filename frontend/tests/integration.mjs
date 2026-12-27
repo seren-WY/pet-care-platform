@@ -183,8 +183,16 @@ const handle = (e, action = "") =>
       action,
     null,
   );
+const alerts = async (recipient, order) =>
+  (await call(recipient, "notices")).filter((n) => n.orderId === order.id);
 assert.equal((await incident(o, "L1")).status, "CLOSED");
+assert.deepEqual(await alerts(admin, o), []);
 const l2 = await incident(o, "L2");
+const l2Notices = await alerts(admin, o);
+assert.deepEqual(l2Notices.map((n) => n.kind), ["L2"]);
+assert.equal(Number(l2Notices[0].urgent), 0);
+assert.deepEqual(await alerts(owner, o), []);
+assert.deepEqual(await alerts(s, o), []);
 const begin = (e) => call(admin, "exception/" + e.id + "/intervene", null);
 await call(s, "exception/" + l2.id + "/intervene", null, false);
 await begin(l2);
@@ -281,6 +289,16 @@ const urgent = (await call(owner, "notices"))[0];
 assert.equal(urgent.kind, "L3");
 assert.equal(urgent.orderId, emergency.id);
 assert.equal(Number(urgent.urgent), 1);
+const adminAlerts = await call(admin, "notices");
+const adminUrgent = adminAlerts.filter((n) => n.orderId === emergency.id);
+assert.deepEqual(adminUrgent.map((n) => n.kind), ["L3"]);
+assert.equal(Number(adminUrgent[0].urgent), 1);
+assert.notEqual(adminUrgent[0].id, urgent.id);
+assert.ok(adminAlerts.indexOf(adminUrgent[0]) < adminAlerts.findIndex((n) => n.id === l2Notices[0].id));
+await call(admin, "notices/" + adminUrgent[0].id + "/read", null);
+assert.deepEqual(await alerts(admin, emergency), []);
+assert.equal((await alerts(owner, emergency))[0].id, urgent.id);
+assert.equal((await alerts(admin, o))[0].id, l2Notices[0].id);
 await begin(e);
 assert.equal(
   (await call(owner, "order/" + emergency.id)).status,

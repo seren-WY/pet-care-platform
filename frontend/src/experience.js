@@ -75,7 +75,6 @@ export function readableTime(value) {
   });
 }
 
-// 草稿不保存账号、固定价格或入户凭证。
 const fields = [
   "petId",
   "appointmentTime",

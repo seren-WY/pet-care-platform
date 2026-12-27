@@ -22,12 +22,12 @@ const isDog = (p) => p.kind === "狗狗" || p.type === "DOG";
         />
         <i
           class="avatar"
-          :class="{ dog: isDog(p) }"
+          :class="{ dog: isDog(p), other: p.type === 'OTHER' }"
           :style="
             p.pic ? { background: 'url(' + p.pic + ') center/cover' } : null
           "
         />
-        <span>{{ p.name }}</span><CircleCheck
+        <span>{{ p.name }}<small v-if="p.type === 'OTHER'"> · {{ p.customType || "其他" }}</small></span><CircleCheck
           v-if="selected === p.id"
           :size="18"
         />
@@ -96,6 +96,7 @@ input {
   opacity: 0;
   pointer-events: none;
 }
+label span { overflow-wrap: anywhere; }
 .avatar {
   width: 38px;
   height: 38px;

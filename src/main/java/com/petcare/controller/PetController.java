@@ -29,10 +29,11 @@ public class PetController {
         CurrentUser.role("PET_OWNER");
         CurrentUser.self(d.getOwnerId());
         d.setName(text(d.getName(), 50, "宠物名字"));
-        require("CAT".equals(d.getType()) || "DOG".equals(d.getType()), "请选择猫或狗");
+        require(List.of("CAT", "DOG", "OTHER").contains(String.valueOf(d.getType())), "请选择宠物种类");
+        d.setCustomType("OTHER".equals(d.getType()) ? text(d.getCustomType(), 20, "宠物种类") : "");
         require(d.getAge() != null && d.getAge() >= 0, "请填写宠物年龄");
-        require(d.getMedicationNote() == null || d.getMedicationNote().length() <= 255, "喂药说明最多255字");
-        require(d.getAllergyNote() == null || d.getAllergyNote().length() <= 255, "过敏备注最多255字");
+        require(d.getMedicationNote() == null || d.getMedicationNote().length() <= 255, "喂养要求最多255字");
+        require(d.getAllergyNote() == null || d.getAllergyNote().length() <= 255, "备注最多255字");
     }
 
     @PostMapping
